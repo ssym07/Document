@@ -1,0 +1,27 @@
+# 論文：2段組み、数式、図表番号、相互参照、脚注
+name: paper
+
+input:
+  docx:
+    track_changes: accept
+    infer_headings: true
+    style_map:
+      "Abstract": abstract
+      "要旨": abstract
+      "概要": abstract
+
+structure:
+  numbered_figures: true
+  numbered_tables: true
+  numbered_headings: true
+  toc: false
+
+render:
+  pdf:
+    engine: typst
+    template: templates/paper.typ
+    paper: a4
+    columns: 2
+    fontsize: 9pt
+  docx:
+    reference_doc: templates/paper-reference.docx

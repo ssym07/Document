@@ -121,11 +121,21 @@ reflow build work/manuscript -o manuscript.pdf            # PDF
 reflow build work/manuscript --to docx -o manuscript.docx # Wordで返すとき
 ```
 
+| オプション | 内容 |
+|------------|------|
+| `--profile <名前>` | 取り込んだときとは別のプロファイルで組む |
+| `--show-review` | 要確認の箇所に赤い破線の枠を付けて組む（既定では枠を付けない） |
+| `--keep-typ` | Typst のソースを `document.typ` として残す（テンプレートの調整用） |
+
+壊れた相互参照や存在しない画像があるときは、組版せずにエラーを出します。
+
 ### 4. 確認する
 
 ```bash
 reflow check work/manuscript     # 壊れた参照、存在しない画像、未解決の「要確認」を一覧にする
 ```
+
+問題がなければ終了コード 0、何か残っていれば 1 を返します。
 
 ---
 
@@ -234,7 +244,21 @@ render:
     reference_doc: templates/manual-reference.docx
 ```
 
-プロファイルを自作するときは、`profiles/` に置いて `--profile <名前>` で指定します。
+`style_map` の値には、囲みのクラス名のほかに次のものを書けます。
+
+| 値 | 扱い |
+|----|------|
+| `h1` 〜 `h6` | 見出しにする（日本語版Wordの見出しスタイルが認識されないとき） |
+| `unwrap` | 普通の段落にする（レポートの「対応付けがない」一覧に出なくなる） |
+| `drop` | 段落ごと削除する |
+
+`style_map` にないスタイルは普通の段落に戻し、`report.md` に一覧で出します。
+`infer_headings` は、見出しスタイルを1つも使っていない文書にだけ働きます。
+
+docxに書き戻すときは、`style_map` を逆に引いて、囲みをWordのスタイル（「注意」など）に戻します。
+
+プロファイルを自作するときは、`profiles/` に置いて `--profile <名前>` で指定します（YAMLのパスを直接指定してもかまいません）。
+書いていない項目は既定値（`reflow/profile.py` の `DEFAULTS`）になります。
 
 ---
 
@@ -244,6 +268,11 @@ render:
 reflow/
 ├── reflow/
 │   ├── cli.py                 # convert / build / check / reorder / translate
+│   ├── convert.py             # 取り込みの流れ（アダプタ → 正規化 → 書き出し）
+│   ├── check.py               # reflow check
+│   ├── workdir.py             # 作業フォルダの読み込み
+│   ├── ast.py                 # Pandoc AST（JSON）の道具
+│   ├── pandoc.py              # Pandoc / Typst の呼び出し
 │   ├── adapters/
 │   │   ├── docx.py            # Pandocの呼び出しと、スタイル情報の取り出し
 │   │   └── pdf.py             # v0.2〜（Docling / Marker、テキスト層の判定）
@@ -251,6 +280,7 @@ reflow/
 │   │   ├── headings.py        # 見出しの推定
 │   │   ├── styles.py          # スタイル名から囲みへの対応付け
 │   │   ├── media.py           # 画像の命名と重複の除去
+│   │   ├── blocks.py          # 表の見出し行、詰めたリストなどの整理
 │   │   └── review.py          # 要確認の印を付ける
 │   ├── render/
 │   │   ├── typst.py
@@ -258,12 +288,24 @@ reflow/
 │   ├── translate/             # v0.3〜（保護、エンジン、キャッシュ、用語集）
 │   ├── report.py              # 変換レポートの作成
 │   └── profile.py
-├── filters/                   # Pandoc の Lua フィルタ
+├── filters/                   # Pandoc の Lua フィルタ（typst.lua / docx.lua）
 ├── profiles/                  # paper / manual / magazine
-├── templates/                 # .typ と参照用の .docx
+├── templates/                 # .typ（reflow.typ は共通の定義）と参照用の .docx
+├── scripts/
+│   └── make_reference_docx.py # 参照用の .docx を作り直す
 └── tests/
     ├── fixtures/              # 見出しスタイルのあるdocx・ないdocx、結合セル、変更履歴など
+    │   └── make_fixtures.py   # フィクスチャのdocxを生のXMLから作る
     └── ...
+```
+
+### 開発
+
+```bash
+pip install -e '.[dev]'
+pytest                                   # フィクスチャはテストのたびに作り直す
+python tests/fixtures/make_fixtures.py   # 手で試すためのdocxを tests/fixtures/ に書き出す
+python scripts/make_reference_docx.py    # プロファイルの style_map を変えたら作り直す
 ```
 
 ---

@@ -1,0 +1,87 @@
+"""reflow convert: 入力ファイル → 作業フォルダ（document.md ほか）。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+import yaml
+
+from . import __version__, pandoc, report
+from .adapters import docx
+from .normalize import blocks, headings, media, review, styles
+from .profile import TRACK_CHANGES, Profile
+
+
+class ConvertError(RuntimeError):
+    pass
+
+
+def _sha256(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def convert(source: Path, out: Path, profile: Profile, *, track_changes: str | None = None,
+            force: bool = False) -> dict:
+    source = source.resolve()
+    if not source.is_file():
+        raise ConvertError(f"{source} がありません")
+    suffix = source.suffix.lower()
+    if suffix == ".pdf":
+        raise ConvertError("PDFの取り込みは v0.2 で対応します。今は docx だけです。")
+    if suffix != ".docx":
+        raise ConvertError(f"対応していない形式です: {suffix}（docx だけ）")
+    if (out / "document.md").exists() and not force:
+        raise ConvertError(f"{out}/document.md はすでにあります。編集を上書きしてよければ --force を付けてください。")
+
+    tc = TRACK_CHANGES[track_changes or profile.get("input.docx.track_changes")]
+    out.mkdir(parents=True, exist_ok=True)
+
+    # 1. 取り込み（アダプタ）
+    info = docx.inspect(source)
+    with tempfile.TemporaryDirectory(prefix="reflow-") as tmp:
+        doc = docx.to_ast(source, track_changes=tc, media_dir=Path(tmp))
+
+        # 2. 正規化
+        style_stats = styles.apply(doc, profile.style_map)
+        inferred = headings.infer(doc, info) if profile.get("input.docx.infer_headings") else []
+        review_stats = review.ReviewStats()
+        review.mark_merged_tables(doc, review_stats)
+        review.attach_anchored(doc, info.anchored, review_stats)
+        blocks.apply(doc)
+        media_dir = out / "media"
+        if media_dir.exists() and force:
+            for f in media_dir.glob("fig-*"):
+                f.unlink()
+        media_stats = media.rename(doc, media_dir)
+    if not media_stats.files and media_dir.exists() and not any(media_dir.iterdir()):
+        media_dir.rmdir()
+
+    # 3. 書き出し
+    (out / "ast.json").write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
+    markdown = pandoc.write_from_json(doc, pandoc.MD_WRITE, ["-s", "--wrap=none"])
+    (out / "document.md").write_text(markdown, encoding="utf-8")
+
+    meta = {
+        "source": str(source),
+        "source_sha256": _sha256(source),
+        "profile": profile.name,
+        "profile_path": str(profile.path),
+        "converted_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+        "options": {"track_changes": {v: k for k, v in TRACK_CHANGES.items()}[tc]},
+        "tools": {
+            "reflow": __version__,
+            "pandoc": pandoc.version("pandoc"),
+            "typst": pandoc.version("typst"),
+        },
+    }
+    (out / "meta.yaml").write_text(yaml.safe_dump(meta, allow_unicode=True, sort_keys=False), encoding="utf-8")
+
+    report.write(
+        out / "report.md", source=source, profile=profile.name, info=info, styles=style_stats,
+        media=media_stats, review=review_stats, inferred=inferred, track_changes=tc, markdown=markdown,
+    )
+    return {"reviews": len(report.find_reviews(markdown)), "images": len(media_stats.files)}

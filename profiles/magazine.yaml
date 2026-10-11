@@ -1,0 +1,33 @@
+# 雑誌の原稿：リード文、コラム、プルクオート、キャプション、ルビ。1段組みに組み直す
+name: magazine
+
+input:
+  docx:
+    track_changes: accept
+    infer_headings: true
+    style_map:
+      "リード": lead
+      "リード文": lead
+      "コラム": sidebar
+      "囲み": sidebar
+      "プルクオート": pullquote
+      "引用": pullquote
+      "Lead": lead
+      "Sidebar": sidebar
+      "Pull Quote": pullquote
+
+structure:
+  numbered_figures: false
+  numbered_tables: false
+  numbered_headings: false
+  toc: false
+
+render:
+  pdf:
+    engine: typst
+    template: templates/magazine.typ
+    paper: a4
+    columns: 1
+    fontsize: 10.5pt
+  docx:
+    reference_doc: templates/magazine-reference.docx

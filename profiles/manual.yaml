@@ -1,0 +1,33 @@
+# マニュアル：深い見出し、番号付きの手順、注意や警告の囲み、目次
+name: manual
+
+input:
+  docx:
+    track_changes: accept       # accept / reject / both
+    infer_headings: true
+    style_map:                  # Wordのスタイル名 → 囲みのクラス（h1〜h6 / unwrap / drop も使える）
+      "注意": warning
+      "警告": danger
+      "メモ": note
+      "補足": note
+      "手順": steps
+      "コラム": sidebar
+      "Note": note
+      "Warning": warning
+      "Caution": danger
+
+structure:
+  numbered_figures: true
+  numbered_tables: true
+  numbered_headings: true
+  toc: true
+  toc_depth: 3
+
+render:
+  pdf:
+    engine: typst
+    template: templates/manual.typ
+    paper: a4
+    fontsize: 10pt
+  docx:
+    reference_doc: templates/manual-reference.docx

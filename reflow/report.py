@@ -1,0 +1,128 @@
+"""変換レポート（report.md）の作成と、要確認の印の一覧。"""
+
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+REVIEW_REASONS = {
+    "heading-inferred": "見出しスタイルがなく、書式から見出しと推定した",
+    "table-merged-cells": "結合セルがあったため、表を単純化した",
+    "lost-textbox": "テキストボックスの中身を本文に出した（位置は失われた）",
+    "lost-chart": "グラフやSmartArtを取り出せなかった",
+    "low-confidence": "PDFの抽出やOCRの信頼度が低い",
+}
+
+_ATTRS = re.compile(r"\{([^{}]*\.review\b[^{}]*)\}")
+_REASON = re.compile(r'reason\s*=\s*"?([\w-]+)"?')
+_FENCE = re.compile(r"^:{3,}")
+
+
+@dataclass
+class ReviewMark:
+    line: int  # document.md の行番号（1始まり）
+    reason: str
+    text: str  # 対象の文字（先頭の一部）
+
+
+def find_reviews(markdown: str) -> list[ReviewMark]:
+    """document.md に残っている .review の印を返す（囲みと、[...]{.review} の両方）。"""
+    lines = markdown.splitlines()
+    marks: list[ReviewMark] = []
+    in_code = False
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith(("```", "~~~")):
+            in_code = not in_code
+        if in_code:
+            continue
+        for m in _ATTRS.finditer(line):
+            r = _REASON.search(m.group(1))
+            reason = r.group(1) if r else "unspecified"
+            if _FENCE.match(line):
+                text = next((l.strip() for l in lines[i + 1 :] if l.strip() and not _FENCE.match(l)), "")
+            else:
+                text = line[: m.start()].strip()
+            if text.startswith(("+-", "|", "<table")):
+                text = "（表）"
+            marks.append(ReviewMark(i + 1, reason, _clip(text)))
+    return marks
+
+
+def _clip(text: str, n: int = 40) -> str:
+    text = text.replace("|", "\\|")
+    return text if len(text) <= n else text[:n] + "…"
+
+
+def _table(headers: list[str], rows: list[list[str]]) -> str:
+    out = ["| " + " | ".join(headers) + " |", "|" + "|".join("---" for _ in headers) + "|"]
+    out += ["| " + " | ".join(r) + " |" for r in rows]
+    return "\n".join(out)
+
+
+def write(path: Path, *, source: Path, profile: str, info, styles, media, review, inferred: list[str],
+          track_changes: str, markdown: str) -> None:
+    lost: list[list[str]] = []
+    if info.comments and track_changes != "all":
+        lost.append(["コメント", str(info.comments), "`--track-changes both` で取り込むと残せる"])
+    if track_changes != "all" and (info.insertions or info.deletions):
+        verb = "承認" if track_changes == "accept" else "却下"
+        lost.append(["変更履歴", f"挿入 {info.insertions} / 削除 {info.deletions}", f"すべて{verb}して取り込んだ"])
+    if review.textboxes:
+        lost.append(["テキストボックス", str(review.textboxes), "中身を本文に出した。位置は失われた"])
+    kinds: dict[str, int] = {}
+    for item in review.lost:
+        kinds[item.kind] = kinds.get(item.kind, 0) + 1
+    for kind, n in kinds.items():
+        label = {"chart": "グラフ", "smartart": "SmartArt", "object": "埋め込みオブジェクト"}.get(kind, kind)
+        lost.append([label, str(n), "取り出せなかった。本文に置き場所の印を入れた"])
+    if review.merged_tables:
+        lost.append(["結合セルのある表", str(review.merged_tables), "grid table か HTML で出力した"])
+    if media.duplicates:
+        lost.append(["重複した画像", str(media.duplicates), "中身が同じ画像を1つにまとめた"])
+    if media.unsupported:
+        lost.append(["PDFに組めない画像", ", ".join(media.unsupported), "PNGかSVGに変換して差し替える"])
+    if media.missing:
+        lost.append(["取り出せなかった画像", str(len(media.missing)), ""])
+    for item in review.unplaced:
+        lost.append([f"置き場所不明（{item.kind}）", "1", f"付いていた段落「{_clip(item.anchor, 20)}」が見つからず、末尾に置いた"])
+
+    marks = find_reviews(markdown)
+    parts = [
+        "# 変換レポート",
+        "",
+        _table(["項目", "値"], [
+            ["元のファイル", f"`{source.name}`"],
+            ["プロファイル", profile],
+            ["変更履歴", {"accept": "承認", "reject": "却下", "all": "両方残す"}[track_changes]],
+            ["画像", f"{len(media.files)} 枚（`media/`）"],
+            ["要確認", f"{len(marks)} か所"],
+        ]),
+        "",
+        "## 失われた要素",
+        "",
+        _table(["要素", "数", "扱い"], lost) if lost else "なし",
+        "",
+        "## 要確認の一覧",
+        "",
+        "確認したら、`document.md` から `.review` の囲みを外してください（中身は残す）。",
+        "",
+        _table(["行", "理由", "内容"], [[str(m.line), f"`{m.reason}`", m.text] for m in marks]) if marks else "なし",
+    ]
+    if marks:
+        used = sorted({m.reason for m in marks})
+        parts += ["", _table(["理由", "意味"], [[f"`{r}`", REVIEW_REASONS.get(r, "")] for r in used])]
+    if styles.unmapped or styles.mapped:
+        rows = [[f"「{n}」", str(c), "囲みにした"] for n, c in styles.mapped.items()]
+        rows += [[f"「{n}」", str(c), "対応付けがないので普通の段落にした"] for n, c in styles.unmapped.items()]
+        parts += [
+            "",
+            "## Wordの独自スタイル",
+            "",
+            "囲みにしたいスタイルは、プロファイルの `input.docx.style_map` に追加してください。",
+            "",
+            _table(["スタイル", "段落数", "扱い"], rows),
+        ]
+    if inferred:
+        parts += ["", "## 推定した見出し", ""] + [f"- {t}" for t in inferred]
+    path.write_text("\n".join(parts) + "\n", encoding="utf-8")
