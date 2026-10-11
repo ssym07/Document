@@ -60,7 +60,8 @@ def _table(headers: list[str], rows: list[list[str]]) -> str:
     return "\n".join(out)
 
 
-def write(path: Path, *, source: Path, profile: str, info, styles, media, review, inferred: list[str],
+def write(path: Path, *, source: Path, profile: str, info, styles, media, figures, review, inferred: list[str],
+          title: str | None = None,
           track_changes: str, markdown: str) -> None:
     lost: list[list[str]] = []
     if info.comments and track_changes != "all":
@@ -68,6 +69,16 @@ def write(path: Path, *, source: Path, profile: str, info, styles, media, review
     if track_changes != "all" and (info.insertions or info.deletions):
         verb = "承認" if track_changes == "accept" else "却下"
         lost.append(["変更履歴", f"挿入 {info.insertions} / 削除 {info.deletions}", f"すべて{verb}して取り込んだ"])
+    if figures.wrapped:
+        lost.append(["本文を回り込ませた画像", str(figures.wrapped),
+                     "横に並んでいた段落と一緒に `::: wrap` で囲んだ。囲みに入れる段落は書式から推定した"])
+    if figures.floating > figures.wrapped:
+        lost.append(["浮動配置の画像", str(figures.floating - figures.wrapped),
+                     "付いていた段落の直後に置いた。左右の位置は `.center` / `.right` で残した"])
+    if figures.split:
+        lost.append(["文字と同じ段落にあった画像", str(figures.split), "段落から切り離し、直後に置いた"])
+    if figures.resized:
+        lost.append(["本文より幅の広い画像", str(figures.resized), "幅を本文に合わせた"])
     if review.textboxes:
         lost.append(["テキストボックス", str(review.textboxes), "中身を本文に出した。位置は失われた"])
     kinds: dict[str, int] = {}
@@ -95,6 +106,7 @@ def write(path: Path, *, source: Path, profile: str, info, styles, media, review
             ["元のファイル", f"`{source.name}`"],
             ["プロファイル", profile],
             ["変更履歴", {"accept": "承認", "reject": "却下", "all": "両方残す"}[track_changes]],
+            *([["タイトル", f"「{_clip(title)}」（先頭の大きな段落から推定）"]] if title else []),
             ["画像", f"{len(media.files)} 枚（`media/`）"],
             ["要確認", f"{len(marks)} か所"],
         ]),
@@ -105,7 +117,7 @@ def write(path: Path, *, source: Path, profile: str, info, styles, media, review
         "",
         "## 要確認の一覧",
         "",
-        "確認したら、`document.md` から `.review` の囲みを外してください（中身は残す）。",
+        "確認したら、`document.md` の `::: {.review ...}` と、対応する `:::` の行を消してください（中身は残す）。",
         "",
         _table(["行", "理由", "内容"], [[str(m.line), f"`{m.reason}`", m.text] for m in marks]) if marks else "なし",
     ]

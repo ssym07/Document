@@ -98,6 +98,23 @@ def image(rid: str, n: int, name: str) -> str:
     )
 
 
+def floating_image(rid: str, n: int, name: str, *, cx: int = 914400, cy: int = 914400) -> str:
+    """右に浮動配置して、本文を回り込ませた画像（Wordで写真を置いたときの形）。"""
+    return (
+        '<w:r><w:drawing><wp:anchor distT="0" distB="0" distL="114300" distR="114300" simplePos="0" '
+        'relativeHeight="2" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">'
+        '<wp:simplePos x="0" y="0"/><wp:positionH relativeFrom="column"><wp:posOffset>3500000</wp:posOffset></wp:positionH>'
+        '<wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>'
+        f'<wp:extent cx="{cx}" cy="{cy}"/><wp:wrapSquare wrapText="bothSides"/><wp:docPr id="{n}" name="{name}"/>'
+        '<a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">'
+        f'<pic:pic><pic:nvPicPr><pic:cNvPr id="{n}" name="{name}"/><pic:cNvPicPr/></pic:nvPicPr>'
+        f'<pic:blipFill><a:blip r:embed="{rid}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>'
+        f'<pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="{cx}" cy="{cy}"/></a:xfrm>'
+        '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>'
+        "</a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>"
+    )
+
+
 def textbox(text: str) -> str:
     inner = para(text)
     return (
@@ -284,7 +301,8 @@ def write_docx(path: Path, body: str, *, media: dict[str, tuple[str, bytes]] | N
         z.writestr(
             "word/document.xml",
             f'<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document {NS}><w:body>{body}'
-            '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr></w:body></w:document>',
+            '<w:sectPr><w:pgSz w:w="11906" w:h="16838"/>'
+            '<w:pgMar w:top="1985" w:right="1701" w:bottom="1701" w:left="1701"/></w:sectPr></w:body></w:document>',
         )
 
 
@@ -323,10 +341,15 @@ def make_styled(path: Path) -> None:
         para("グラフ：", chart("rChart")),
         para("この段落は社内メモのスタイル。", style="a5"),
         para("昔の製品について。", style="a4"),
+        para(floating_image("rImg4", 4, "fig4"), run("Tewameter", b=True), num=(2, 0)),
+        para("右の写真のように、プローブを当てて測る。" * 5),  # 写真の高さを超える長さ
+        para("回り込みの後の段落。"),
+        para("横に長い写真：", floating_image("rImg5", 5, "fig5", cx=914400 * 9, cy=914400)),
     ])
     write_docx(
         path, body,
-        media={"rImg1": ("image1.png", PNG_RED), "rImg2": ("image2.png", PNG_BLUE), "rImg3": ("image3.png", PNG_RED)},
+        media={"rImg1": ("image1.png", PNG_RED), "rImg2": ("image2.png", PNG_BLUE), "rImg3": ("image3.png", PNG_RED),
+               "rImg4": ("image4.png", PNG_BLUE), "rImg5": ("image5.png", PNG_RED)},
         links={"rLink": "https://example.com/"},
         footnotes={1: "旧型には対応していません。"},
         charts=["rChart"],
@@ -337,6 +360,7 @@ def make_styled(path: Path) -> None:
 def make_plain(path: Path) -> None:
     """見出しスタイルを使わず、文字サイズと太字だけで見出しを表した文書（論文風）。"""
     body = "".join([
+        para(run("新しい測定方法の提案", sz=40)),  # タイトル（ほかのどの段落よりも大きい）
         para(run("1. はじめに", b=True, sz=32)),
         para("本研究では、新しい測定方法を提案する。従来の方法には、測定に時間がかかるという問題があった。"),
         para(run("1.1 背景", b=True, sz=26)),

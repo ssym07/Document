@@ -5,6 +5,8 @@
 -- - ルビ [漢字]{.ruby rt="かんじ"} を #ruby(...) にする
 -- - 相互参照 @fig:xxx / @tbl:xxx / @sec:xxx を #ref(...) にする
 -- - 変更履歴（--track-changes both）の挿入と削除に印を付ける
+-- - 回り込みの囲み（::: {.wrap side="right"}）を、本文と画像を左右に並べる #wrap-figure(...) にする
+-- - 画像だけの段落は、画像の .center / .right に合わせて置く（付いていなければ左）
 
 local BOXES = {
   note = true, warning = true, danger = true, steps = true,
@@ -52,6 +54,46 @@ function Div(el)
       return wrap_blocks('#rbox(' .. typst_string(cls) .. ')', el.content)
     end
   end
+  -- 知らない囲み（.review だけ消して ::: が残ったものなど）は外す。
+  -- そのままだと #block[...] になり、中の大見出しの改ページで Typst がエラーになる
+  if el.identifier == '' then
+    return el.content
+  end
+end
+
+local function image_side(el)
+  if #el.content == 1 and el.content[1].t == 'Image' then
+    local classes = el.content[1].classes
+    if classes:includes('center') then return 'center' end
+    if classes:includes('right') then return 'right' end
+    return 'left'
+  end
+end
+
+-- 画像だけの段落。幅を 100% にしないと、#block[...] の中（番号が途中から始まるリストなど）で揃えが効かない
+function Para(el)
+  local side = image_side(el)
+  if side and side ~= 'left' then
+    return {
+      raw_block('#block(width: 100%, align(' .. side .. ')['),
+      pandoc.Plain(el.content),
+      raw_block('])'),
+    }
+  end
+end
+
+-- ::: {.wrap side="right"} の先頭の画像を横に置き、残りの段落をその脇に流す
+local function Wrap(el)
+  if not el.classes:includes('wrap') or #el.content < 2 or not image_side(el.content[1]) then
+    return nil
+  end
+  local side = el.attributes.side == 'left' and 'left' or 'right'
+  local out = pandoc.Blocks({ raw_block('#wrap-figure(' .. typst_string(side) .. ', [') })
+  out:insert(pandoc.Plain(el.content[1].content))
+  out:insert(raw_block('], ['))
+  out:extend(pandoc.Blocks({ table.unpack(el.content, 2) }))
+  out:insert(raw_block('])'))
+  return out
 end
 
 function Span(el)
@@ -89,5 +131,6 @@ end
 
 return {
   { Meta = Meta },
-  { Div = Div, Span = Span, Cite = Cite },
+  { Div = Wrap },
+  { Div = Div, Span = Span, Cite = Cite, Para = Para },
 }

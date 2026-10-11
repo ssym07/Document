@@ -3,8 +3,9 @@ ${ reflow.typ() }
 
 #show: reflow-base
 #set par(first-line-indent: 0pt)
+// 大見出しごとに改ページする。最初の大見出しは、タイトルと同じページに置く（タイトルだけのページを作らない）
 #show heading.where(level: 1, outlined: true): it => {
-  pagebreak(weak: true)
+  context if query(heading.where(level: 1, outlined: true).before(here())).len() > 1 { pagebreak(weak: true) }
   block(width: 100%, stroke: (bottom: 1pt), inset: (bottom: 0.4em), below: 1.2em, it)
 }
 

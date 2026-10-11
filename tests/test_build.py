@@ -1,3 +1,4 @@
+import re
 import shutil
 
 import pytest
@@ -72,6 +73,8 @@ def test_build_pdf_from_converted(workdir, tmp_path):
     typ = (workdir / "document.typ").read_text(encoding="utf-8")
     assert '#rbox("warning")[' in typ
     assert '#review("lost-textbox")[' in typ
+    assert '#wrap-figure("right", [' in typ  # 回り込みの画像は本文と左右に並べる
+    assert "#block(width: 100%, align(center)[" in typ  # 中央にあった画像だけ中央に置く
 
 
 def test_typst_source(sample):
@@ -83,6 +86,16 @@ def test_typst_source(sample):
     assert '#ruby("かんじ")[漢字]' in typ
     assert "<fig:setup>" in typ
     assert "#review(" not in typ  # 既定では要確認の枠を付けない
+
+
+@needs_typst
+def test_leftover_div_fence_is_unwrapped(sample, tmp_path):
+    # .review だけ消して ::: が残った場合も、大見出しの改ページで失敗しない
+    md = sample / "document.md"
+    md.write_text(md.read_text(encoding="utf-8").replace(
+        "# はじめに {#sec:intro}", '::: { reason="heading-inferred"}\n# はじめに {#sec:intro}\n:::'), encoding="utf-8")
+    out = tmp_path / "out.pdf"
+    assert cli.main(["build", str(sample), "--profile", "manual", "-o", str(out)]) == 0
 
 
 def test_build_docx_round_trip(sample, tmp_path):
@@ -117,3 +130,12 @@ def test_find_reviews():
 def test_later_commands(sample):
     assert cli.main(["translate", str(sample)]) == 2
     assert cli.main(["reorder", str(sample)]) == 2
+
+
+@needs_typst
+def test_toc_is_skipped_with_few_headings(sample, tmp_path):
+    # 見出しが1つだけなら、目次だけのページを作らない
+    (sample / "document.md").write_text("---\ntitle: 表題\n---\n\n# 唯一の見出し\n\n本文。\n", encoding="utf-8")
+    out = tmp_path / "out.pdf"
+    assert cli.main(["build", str(sample), "--profile", "manual", "-o", str(out)]) == 0
+    assert len(re.findall(rb"/Type\s*/Page\b", out.read_bytes())) == 1

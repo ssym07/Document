@@ -12,7 +12,7 @@ import yaml
 
 from . import __version__, pandoc, report
 from .adapters import docx
-from .normalize import blocks, headings, media, review, styles
+from .normalize import blocks, figures, headings, media, review, styles
 from .profile import TRACK_CHANGES, Profile
 
 
@@ -47,10 +47,12 @@ def convert(source: Path, out: Path, profile: Profile, *, track_changes: str | N
 
         # 2. 正規化
         style_stats = styles.apply(doc, profile.style_map)
+        title = headings.title(doc, info)
         inferred = headings.infer(doc, info) if profile.get("input.docx.infer_headings") else []
         review_stats = review.ReviewStats()
         review.mark_merged_tables(doc, review_stats)
         review.attach_anchored(doc, info.anchored, review_stats)
+        figure_stats = figures.place(doc, info)
         blocks.apply(doc)
         media_dir = out / "media"
         if media_dir.exists() and force:
@@ -82,6 +84,6 @@ def convert(source: Path, out: Path, profile: Profile, *, track_changes: str | N
 
     report.write(
         out / "report.md", source=source, profile=profile.name, info=info, styles=style_stats,
-        media=media_stats, review=review_stats, inferred=inferred, track_changes=tc, markdown=markdown,
+        media=media_stats, figures=figure_stats, review=review_stats, title=title, inferred=inferred, track_changes=tc, markdown=markdown,
     )
     return {"reviews": len(report.find_reviews(markdown)), "images": len(media_stats.files)}

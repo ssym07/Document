@@ -83,6 +83,18 @@
   }
 }
 
+// --- 回り込み ------------------------------------------------------------------
+
+// 画像を左右どちらかに置き、本文をその脇に流す（Wordの「四角」の回り込みの代わり）
+#let wrap-figure(side, fig, body) = {
+  let cells = if side == "left" { (fig, body) } else { (body, fig) }
+  block(width: 100%, grid(
+    columns: if side == "left" { (auto, 1fr) } else { (1fr, auto) },
+    column-gutter: 1.2em,
+    ..cells,
+  ))
+}
+
 // --- 要確認の印（show-review: true のときだけ使われる） --------------------------
 
 #let review(reason, body) = block(
@@ -145,7 +157,10 @@
   body
 }
 
+// 目次。見出しが1つ以下なら出さない（目次だけの1ページになるため）
 #let reflow-toc() = if reflow-config.toc {
-  outline(depth: reflow-config.toc-depth)
-  pagebreak(weak: true)
+  context if query(heading.where(outlined: true)).len() > 1 {
+    outline(depth: reflow-config.toc-depth)
+    pagebreak(weak: true)
+  }
 }

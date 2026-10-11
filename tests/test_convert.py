@@ -86,7 +86,7 @@ def test_style_map_to_heading(fixtures, tmp_path):
 def test_media_renamed_and_deduplicated(styled):
     assert sorted(f.name for f in (styled / "media").iterdir()) == ["fig-001.png", "fig-002.png"]
     text = md(styled)
-    assert text.count("media/fig-001.png") == 2  # 1枚目と3枚目は同じ中身
+    assert text.count("media/fig-001.png") == 3  # 1・3・5枚目は同じ中身
     assert "media/fig-002.png" in text
 
 
@@ -99,13 +99,35 @@ def test_review_marks(styled):
     assert text.index("本文の途中にテキストボックスがある。") < text.index("テキストボックスの中身")
 
 
+def test_floating_images_are_split_from_text(styled):
+    text = md(styled)
+    # 回り込みの画像は、横に並んでいた段落と一緒に囲む（画像を先頭に）
+    assert (
+        '::: {.wrap side="right"}\n![](media/fig-002.png){width="1.0in" height="1.0in"}\n\n'
+        "1.  **Tewameter**\n\n右の写真のように、プローブを当てて測る。右の写真"
+    ) in text
+    # 画像の高さを超えた段落は、囲みの外に出る
+    assert ":::\n\n回り込みの後の段落。" in text
+    # 回り込みでない浮動配置の画像は、付いていた段落の直後に置く
+    assert "横に長い写真：\n\n![](media/fig-001.png)" in text
+    report = (styled / "report.md").read_text(encoding="utf-8")
+    assert "| 本文を回り込ませた画像 | 1 |" in report
+    assert "| 浮動配置の画像 | 1 |" in report
+    assert "| 文字と同じ段落にあった画像 | 2 |" in report
+    assert "| 本文より幅の広い画像 | 1 |" in report
+
+
+def test_wide_image_fits_text_width(styled):
+    assert '![](media/fig-001.png){.center width="100%"}' in md(styled)
+
+
 def test_report(styled):
     report = (styled / "report.md").read_text(encoding="utf-8")
     assert "| テキストボックス | 1 |" in report
     assert "| グラフ | 1 |" in report
     assert "| 結合セルのある表 | 1 |" in report
     assert "| 変更履歴 | 挿入 1 / 削除 1 |" in report
-    assert "| 重複した画像 | 1 |" in report
+    assert "| 重複した画像 | 3 |" in report
     assert "`lost-textbox`" in report
 
 
@@ -113,6 +135,9 @@ def test_inferred_headings(fixtures, tmp_path):
     out = tmp_path / "plain"
     convert(fixtures["plain"], out, load("paper"))
     text = md(out)
+    # 先頭の一番大きな段落は、見出しではなくタイトルにする（見出しのレベルもずらさない）
+    assert text.startswith("---\ntitle: 新しい測定方法の提案\n---")
+    assert "| タイトル | 「新しい測定方法の提案」" in (out / "report.md").read_text(encoding="utf-8")
     assert '::: {.review reason="heading-inferred"}\n# 1. はじめに\n:::' in text
     assert "## 1.1 背景" in text
     assert "### 実験の条件" in text  # 本文と同じ大きさの太字は一番下のレベル
