@@ -35,3 +35,21 @@ def profile(workdir: Path, override: str | None = None) -> Profile:
     if not override and m.get("profile_path") and not Path(name).exists():
         name = m.get("profile") or "manual"
     return load(name)
+
+
+def front_matter(workdir: Path) -> dict[str, Any]:
+    """document.md の先頭の YAML（なければ空）。"""
+    doc = workdir / "document.md"
+    if not doc.is_file():
+        return {}
+    text = doc.read_text(encoding="utf-8")
+    if not text.startswith("---\n"):
+        return {}
+    end = text.find("\n---", 4)
+    if end < 0:
+        return {}
+    try:
+        data = yaml.safe_load(text[4:end])
+    except yaml.YAMLError:
+        return {}
+    return data if isinstance(data, dict) else {}

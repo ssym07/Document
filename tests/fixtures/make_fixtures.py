@@ -1,4 +1,4 @@
-"""テスト用のdocxを生のXMLから作る。
+"""テスト用のdocxを生のXMLから作る。PDF は Typst で組む。
 
 python-docx では作れない要素（変更履歴、テキストボックス、結合セル、数式）を
 含めたいので、OOXMLを直接書き出す。
@@ -9,6 +9,8 @@ python-docx では作れない要素（変更履歴、テキストボックス�
 from __future__ import annotations
 
 import base64
+import subprocess
+import tempfile
 import zipfile
 from pathlib import Path
 from xml.sax.saxutils import escape
@@ -374,7 +376,66 @@ def make_plain(path: Path) -> None:
     write_docx(path, body)
 
 
+PARAGRAPH = (
+    "Phytochromes are photosensor proteins that regulate many responses in plants, algae, and bacteria. "
+    "They undergo a reversible photoconversion between two states, and the conversion starts with an "
+    "isomerization of the chromophore. "
+)
+
+PAPER_TYP = """
+#set page(paper: "a4", columns: 2,
+  header: align(right, text(8pt)[Journal of Layout Tests]),
+  footer: context align(center, text(8pt)[Page #counter(page).display() of 2]))
+#set text(size: 10pt)
+#set par(justify: true, first-line-indent: 1em, spacing: 0.65em)
+#show heading.where(level: 1): it => block(above: 1.2em, below: 0.6em, text(11pt, weight: "bold", upper(it.body)))
+#show heading.where(level: 2): it => block(above: 1em, below: 0.5em, text(10pt, weight: "bold", it.body))
+#place(top + center, scope: "parent", float: true, block(below: 1.5em)[
+  #text(20pt, weight: "bold")[A Test Paper on Page Layout]
+])
+
+= Abstract
+A short summary of the paper.
+
+= Introduction
+{intro}
+
+The first study was reported in 2001.#super[1,2] {p}
+
+- First item of a list.
+- Second item of a list.
+
+#block(fill: rgb("#3366aa"), stroke: 0.8pt, inset: 8pt, width: 100%)[
+  *Sample Exercise* \
+  A boxed exercise that explains how the measurement is done in two short sentences.
+  The box has a dark blue background and a frame around it for the test.
+]
+
+= Methods
+== Sample preparation
+{methods}
+
+#figure(image("fig.png", width: 80%), caption: [A red square used as a test image.])
+
+== Measurements
+{long}
+"""
+
+
+def make_paper_pdf(path: Path) -> None:
+    """2段組みの論文風のPDF（タイトル、柱、ノンブル、見出し2階層、上付きの引用、リスト、図とキャプション）。"""
+    src = PAPER_TYP.format(
+        intro=PARAGRAPH * 3, p=PARAGRAPH, methods=PARAGRAPH * 4, long=PARAGRAPH * 14,
+    )
+    with tempfile.TemporaryDirectory() as tmp:
+        d = Path(tmp)
+        (d / "fig.png").write_bytes(PNG_RED)
+        (d / "paper.typ").write_text(src, encoding="utf-8")
+        subprocess.run(["typst", "compile", str(d / "paper.typ"), str(path)], check=True, capture_output=True)
+
+
 if __name__ == "__main__":
     make_styled(HERE / "styled.docx")
     make_plain(HERE / "plain.docx")
-    print("wrote", HERE / "styled.docx", HERE / "plain.docx")
+    make_paper_pdf(HERE / "paper.pdf")
+    print("wrote", HERE / "styled.docx", HERE / "plain.docx", HERE / "paper.pdf")

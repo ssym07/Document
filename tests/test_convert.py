@@ -161,8 +161,9 @@ def test_existing_document_is_protected(styled, fixtures):
     convert(fixtures["styled"], styled, load("manual"), force=True)
 
 
-def test_pdf_input_not_yet(tmp_path):
+def test_broken_pdf(tmp_path):
+    pytest.importorskip("pymupdf")
     f = tmp_path / "a.pdf"
     f.write_bytes(b"%PDF-1.4")
-    with pytest.raises(ConvertError, match="v0.2"):
+    with pytest.raises(ConvertError, match="PDFを開けませんでした"):
         convert(f, tmp_path / "w", load("manual"))

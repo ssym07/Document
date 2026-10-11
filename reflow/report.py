@@ -12,6 +12,9 @@ REVIEW_REASONS = {
     "lost-textbox": "テキストボックスの中身を本文に出した（位置は失われた）",
     "lost-chart": "グラフやSmartArtを取り出せなかった",
     "low-confidence": "PDFの抽出やOCRの信頼度が低い",
+    "math-image": "PDFの数式を文字に戻せず、画像にした。`$...$` で書き直すとよい",
+    "figure-image": "PDFの図（線や塗りで描いたもの、表として読めなかったもの）を、画像として切り出した",
+    "table-from-pdf": "PDFの罫線と文字の位置から表を推定した。列の区切りと結合セルを確かめる",
 }
 
 _ATTRS = re.compile(r"\{([^{}]*\.review\b[^{}]*)\}")
@@ -60,10 +63,28 @@ def _table(headers: list[str], rows: list[list[str]]) -> str:
     return "\n".join(out)
 
 
+def _pdf_rows(pdf) -> list[list[str]]:
+    rows: list[list[str]] = [["読み順と段落", "全体", "文字の位置から推定した。段落の切れ目、リスト、見出しを確かめる"]]
+    if pdf.headers_removed:
+        rows.append(["柱とノンブル", str(pdf.headers_removed), "ページの上下で繰り返す行とページ番号を除いた"])
+    if pdf.math_images:
+        rows.append(["数式", str(pdf.math_images), "文字に戻せないので画像にした（`math-image`）"])
+    if pdf.tables:
+        rows.append(["表", str(pdf.tables), "元の見た目のまま画像として埋め込んだ（文字は編集できない）"])
+    if pdf.broken_glyphs:
+        rows.append(["文字に戻せない字形", f"{pdf.broken_glyphs} 段落", "「�」になった文字がある（`low-confidence`）"])
+    if pdf.textless_pages:
+        rows.append(["文字のないページ", ", ".join(map(str, pdf.textless_pages)), "スキャンした画像のみ。OCRは未対応のため本文に入っていない"])
+    rows.append(["図形（線や塗りで描いたもの）", "—", "取り込まない。必要なら元のPDFから画像にして差し込む"])
+    return rows
+
+
 def write(path: Path, *, source: Path, profile: str, info, styles, media, figures, review, inferred: list[str],
-          title: str | None = None,
+          title: str | None = None, pdf=None,
           track_changes: str, markdown: str) -> None:
     lost: list[list[str]] = []
+    if pdf is not None:
+        lost += _pdf_rows(pdf)
     if info.comments and track_changes != "all":
         lost.append(["コメント", str(info.comments), "`--track-changes both` で取り込むと残せる"])
     if track_changes != "all" and (info.insertions or info.deletions):
@@ -105,7 +126,10 @@ def write(path: Path, *, source: Path, profile: str, info, styles, media, figure
         _table(["項目", "値"], [
             ["元のファイル", f"`{source.name}`"],
             ["プロファイル", profile],
-            ["変更履歴", {"accept": "承認", "reject": "却下", "all": "両方残す"}[track_changes]],
+            *([["ページ", str(pdf.pages)],
+               ["領域の判定", "PyMuPDF Layout（見出し、本文、図、表、数式、柱）" if pdf.layout
+                else "文字の位置だけ（`pip install pymupdf-layout` で精度が上がる）"]] if pdf is not None else
+              [["変更履歴", {"accept": "承認", "reject": "却下", "all": "両方残す"}[track_changes]]]),
             *([["タイトル", f"「{_clip(title)}」（先頭の大きな段落から推定）"]] if title else []),
             ["画像", f"{len(media.files)} 枚（`media/`）"],
             ["要確認", f"{len(marks)} か所"],

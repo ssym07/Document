@@ -9,6 +9,8 @@ Pandoc はその位置を捨てて、画像を段落の文字の中に入れて�
 - 本文を横に回り込ませていた画像は、Wordで横に並んでいた段落と一緒に
   `::: {.wrap side="right"}` で囲む（組版では本文と画像を左右に並べる）。
 - それ以外の画像は、Wordでの位置に合わせて `.center` / `.right` を付ける（付けなければ左）。
+- 回り込みでない画像の幅は、Wordの本文の幅に対する割合（width="NN%"）にする。
+  組版のときに、段組みなら段の幅に換算する（PDFから取り込んだときと同じ書き方）。
 """
 
 from __future__ import annotations
@@ -189,6 +191,22 @@ def _mark(img: Element, side: str) -> None:
         img["c"][0][1].append(side)
 
 
+def _relative_widths(blocks: list[Element], text_width: float) -> None:
+    """回り込みの囲みの外にある画像の幅を、本文の幅に対する割合にする。"""
+    for b in blocks:
+        if b["t"] == "Div" and ast.has_class(b, "wrap"):
+            continue
+        for el in ast.iter_elements(b):
+            if el["t"] != "Image":
+                continue
+            a = el["c"][0]
+            width = _inches(ast.kv_get(a, "width"))
+            if width and not (ast.kv_get(a, "width") or "").endswith("%"):
+                ast.kv_del(a, "width")
+                ast.kv_del(a, "height")
+                a[2].append(["width", f"{min(100, round(100 * width / text_width))}%"])
+
+
 def place(doc: dict, info: DocxInfo) -> FigureStats:
     stats = FigureStats(floating=sum(p.floating for p in info.pictures))
     images = [el for el in ast.iter_elements(doc["blocks"]) if el["t"] == "Image"]
@@ -198,6 +216,8 @@ def place(doc: dict, info: DocxInfo) -> FigureStats:
 
     # Word の画像と Pandoc の Image は同じ順に並ぶ。数が合わないときは位置を使わない
     if len(images) != len(info.pictures):
+        if info.text_width:
+            _relative_widths(doc["blocks"], info.text_width)
         return stats
     wrapping: dict[int, Picture] = {}
     for img, pic in zip(images, info.pictures):
@@ -213,4 +233,6 @@ def place(doc: dict, info: DocxInfo) -> FigureStats:
         for img in images:
             if id(img) in wrapping:
                 _mark(img, wrapping.pop(id(img)).side)
+    if info.text_width:
+        _relative_widths(doc["blocks"], info.text_width)
     return stats

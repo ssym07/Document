@@ -4,13 +4,13 @@ ${ reflow.typ() }
 #show: reflow-base
 #set page(margin: (x: 2.6cm, top: 2.4cm, bottom: 2.4cm))
 #set par(first-line-indent: (amount: 1em, all: true), leading: 0.95em)
-#show heading: set text(size: 1.05em)
 #show heading: set block(above: 2em, below: 1em)
 #show figure: set block(above: 1.6em, below: 1.6em)
 
 $if(title)$
 #block(width: 100%, below: 1.2em)[
-  #set par(first-line-indent: 0pt, leading: 0.6em)
+  #set align(center)
+  #set par(first-line-indent: 0pt, leading: 0.6em, justify: false)
   #text(font: reflow-config.sans, size: 2.4em, weight: "black")[$title$]
 $if(subtitle)$
   #v(0.5em)

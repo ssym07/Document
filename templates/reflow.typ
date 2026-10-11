@@ -83,17 +83,49 @@
   }
 }
 
+// --- 図 ----------------------------------------------------------------------
+
+// 図の画像。縦に長すぎる図（系統樹など）は、ページに残りの本文や図が入るように、
+// 縦横比を保ったまま max-height まで縮める（はみ出しと、本文との重なりを防ぐ）
+#let fit-image(src, width, max-height: 14cm) = layout(size => {
+  let img = image(src, width: width)
+  if measure(img, width: size.width).height > max-height {
+    image(src, height: max-height)
+  } else {
+    img
+  }
+})
+
 // --- 回り込み ------------------------------------------------------------------
 
-// 画像を左右どちらかに置き、本文をその脇に流す（Wordの「四角」の回り込みの代わり）
-#let wrap-figure(side, fig, body) = {
-  let cells = if side == "left" { (fig, body) } else { (body, fig) }
-  block(width: 100%, grid(
-    columns: if side == "left" { (auto, 1fr) } else { (1fr, auto) },
-    column-gutter: 1.2em,
-    ..cells,
-  ))
-}
+// 画像を左右どちらかに置き、本文をその脇に流す（Wordの「四角」の回り込みの代わり）。
+// 画像が置き場所の幅の半分を超えるとき（2段組みの段など）は、脇の本文が細くなりすぎて
+// 文字が溢れるので、回り込みにせず、画像 → 本文の順に縦に並べる
+#let wrap-figure(side, fig, body) = layout(size => {
+  if measure(fig).width > size.width * 0.5 {
+    block(width: 100%, align(if side == "left" { left } else { right }, fig))
+    body
+  } else {
+    let cells = if side == "left" { (fig, body) } else { (body, fig) }
+    block(width: 100%, grid(
+      columns: if side == "left" { (auto, 1fr) } else { (1fr, auto) },
+      column-gutter: 1.2em,
+      ..cells,
+    ))
+  }
+})
+
+// --- 文章の囲み ----------------------------------------------------------------
+
+// 元の文書で枠や色の背景に囲まれていた区画（教科書の例題やコラムなど）
+#let panel(border: true, fill: none, body) = block(
+  width: 100%, breakable: true, inset: (x: 10pt, y: 8pt), radius: 2pt, above: 1.2em, below: 1.2em,
+  stroke: if border { 0.6pt + luma(40%) } else { none },
+  fill: fill,
+)[
+  #set par(first-line-indent: 0pt)
+  #body
+]
 
 // --- 要確認の印（show-review: true のときだけ使われる） --------------------------
 
@@ -126,7 +158,11 @@
   set page(paper: reflow-config.paper, numbering: "1")
   set text(lang: reflow-config.lang, font: reflow-config.serif, size: reflow-config.fontsize)
   set par(justify: true, leading: 0.8em, spacing: 1.2em)
-  show heading: set text(font: reflow-config.sans, weight: "bold")
+  // 見出しは、どのレベルも同じ大きさ（本文と見出しの2種類）。階層は番号と目次で表す
+  show heading: set text(font: reflow-config.sans, weight: "bold", size: 1.15em)
+  // 見出しは左詰め。両端揃えにすると、2行になった見出しの単語の間が引き伸ばされる
+  show heading: set align(left)
+  show heading: set par(justify: false)
   show heading: set block(above: 1.6em, below: 0.9em)
   show raw: set text(font: ("Menlo", "DejaVu Sans Mono") + reflow-config.sans)
   set heading(numbering: if reflow-config.numbered-headings { "1.1" } else { none })
@@ -136,6 +172,7 @@
   set table(inset: 6pt, stroke: 0.5pt + luma(60%))
   show table.cell.where(y: 0): set text(font: reflow-config.sans, weight: "bold")
   show figure.caption: set text(size: 0.9em)
+  show figure.caption: set align(left)  // キャプションは左詰め
   set figure.caption(separator: "　")
   set footnote.entry(separator: line(length: 30%, stroke: 0.5pt))
   show link: set text(fill: rgb("#1f5fa8"))

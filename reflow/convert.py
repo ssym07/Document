@@ -11,7 +11,7 @@ from pathlib import Path
 import yaml
 
 from . import __version__, pandoc, report
-from .adapters import docx
+from .adapters import docx, pdf
 from .normalize import blocks, figures, headings, media, review, styles
 from .profile import TRACK_CHANGES, Profile
 
@@ -30,25 +30,33 @@ def convert(source: Path, out: Path, profile: Profile, *, track_changes: str | N
     if not source.is_file():
         raise ConvertError(f"{source} がありません")
     suffix = source.suffix.lower()
-    if suffix == ".pdf":
-        raise ConvertError("PDFの取り込みは v0.2 で対応します。今は docx だけです。")
-    if suffix != ".docx":
-        raise ConvertError(f"対応していない形式です: {suffix}（docx だけ）")
+    if suffix not in (".docx", ".pdf"):
+        raise ConvertError(f"対応していない形式です: {suffix}（docx と PDF だけ）")
     if (out / "document.md").exists() and not force:
         raise ConvertError(f"{out}/document.md はすでにあります。編集を上書きしてよければ --force を付けてください。")
 
     tc = TRACK_CHANGES[track_changes or profile.get("input.docx.track_changes")]
     out.mkdir(parents=True, exist_ok=True)
 
-    # 1. 取り込み（アダプタ）
-    info = docx.inspect(source)
+    pdf_stats = None
     with tempfile.TemporaryDirectory(prefix="reflow-") as tmp:
-        doc = docx.to_ast(source, track_changes=tc, media_dir=Path(tmp))
+        # 1. 取り込み（アダプタ）。PDF も docx と同じ形の情報（段落、画像の位置）を返す
+        if suffix == ".pdf":
+            try:
+                doc, info, pdf_stats = pdf.read(source, Path(tmp))
+            except pdf.PdfError as e:
+                raise ConvertError(str(e)) from e
+            style_stats = styles.StyleStats()
+            infer = profile.get("input.pdf.infer_headings", True)
+        else:
+            info = docx.inspect(source)
+            doc = docx.to_ast(source, track_changes=tc, media_dir=Path(tmp))
+            style_stats = styles.apply(doc, profile.style_map)
+            infer = profile.get("input.docx.infer_headings")
 
         # 2. 正規化
-        style_stats = styles.apply(doc, profile.style_map)
         title = headings.title(doc, info)
-        inferred = headings.infer(doc, info) if profile.get("input.docx.infer_headings") else []
+        inferred = headings.infer(doc, info) if infer else []
         review_stats = review.ReviewStats()
         review.mark_merged_tables(doc, review_stats)
         review.attach_anchored(doc, info.anchored, review_stats)
@@ -73,7 +81,7 @@ def convert(source: Path, out: Path, profile: Profile, *, track_changes: str | N
         "profile": profile.name,
         "profile_path": str(profile.path),
         "converted_at": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
-        "options": {"track_changes": {v: k for k, v in TRACK_CHANGES.items()}[tc]},
+        "options": {"track_changes": {v: k for k, v in TRACK_CHANGES.items()}[tc]} if suffix == ".docx" else {},
         "tools": {
             "reflow": __version__,
             "pandoc": pandoc.version("pandoc"),
@@ -84,6 +92,6 @@ def convert(source: Path, out: Path, profile: Profile, *, track_changes: str | N
 
     report.write(
         out / "report.md", source=source, profile=profile.name, info=info, styles=style_stats,
-        media=media_stats, figures=figure_stats, review=review_stats, title=title, inferred=inferred, track_changes=tc, markdown=markdown,
+        media=media_stats, figures=figure_stats, review=review_stats, title=title, inferred=inferred, track_changes=tc, markdown=markdown, pdf=pdf_stats,
     )
     return {"reviews": len(report.find_reviews(markdown)), "images": len(media_stats.files)}

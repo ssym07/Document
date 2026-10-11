@@ -11,6 +11,8 @@ ${ reflow.typ() }
 
 $if(title)$
 #block(width: 100%, inset: (y: 2em))[
+  #set align(center)
+  #set par(justify: false)
   #set text(font: reflow-config.sans)
   #text(size: 2em, weight: "bold")[$title$]
 $if(subtitle)$

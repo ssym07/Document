@@ -6,6 +6,7 @@ from pathlib import Path
 
 from .. import pandoc
 from ..profile import ROOT, Profile
+from ..workdir import front_matter
 
 FILTER = ROOT / "filters" / "typst.lua"
 
@@ -21,7 +22,9 @@ def _font_array(names: list[str]) -> str:
     return "(" + "".join(f'"{n}", ' for n in found) + ")"
 
 
-def variables(profile: Profile, *, show_review: bool) -> list[str]:
+def variables(profile: Profile, *, show_review: bool, doc_meta: dict | None = None) -> list[str]:
+    """プロファイルの設定を Typst のテンプレートに渡す。document.md の YAML に numbered-headings があれば、そちらを優先する。"""
+    doc_meta = doc_meta or {}
     pdf = profile.get("render.pdf")
     st = profile.get("structure")
     vs = {
@@ -31,7 +34,8 @@ def variables(profile: Profile, *, show_review: bool) -> list[str]:
         "columns": str(pdf.get("columns") or 1),
         "serif-fonts": _font_array(pdf["fonts"]["serif"]),
         "sans-fonts": _font_array(pdf["fonts"]["sans"]),
-        "numbered-headings": _typst_bool(st.get("numbered_headings")),
+        "numbered-headings": _typst_bool(st.get("numbered_headings") if doc_meta.get("numbered-headings") is None
+                                         else doc_meta.get("numbered-headings")),
         "numbered-figures": _typst_bool(st.get("numbered_figures")),
         "numbered-tables": _typst_bool(st.get("numbered_tables")),
         "toc-enabled": _typst_bool(st.get("toc")),
@@ -39,6 +43,7 @@ def variables(profile: Profile, *, show_review: bool) -> list[str]:
     }
     args = [f"-V{k}={v}" for k, v in vs.items()]
     args.append(f"-Mshow-review={_typst_bool(show_review or pdf.get('show_review'))}")
+    args.append(f"-Mreflow-columns={pdf.get('columns') or 1}")  # 図の大きさを段の幅に換算するため
     return args
 
 
@@ -51,7 +56,7 @@ def to_typst(workdir: Path, profile: Profile, *, show_review: bool = False) -> s
         "-s",
         f"--template={template}",
         f"--lua-filter={FILTER}",
-        *variables(profile, show_review=show_review),
+        *variables(profile, show_review=show_review, doc_meta=front_matter(workdir)),
     ], cwd=workdir)
 
 

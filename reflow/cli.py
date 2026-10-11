@@ -84,11 +84,11 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"reflow {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
 
-    c = sub.add_parser("convert", help="docx を作業フォルダ（document.md）に変換する")
-    c.add_argument("input", help="入力ファイル（.docx）")
+    c = sub.add_parser("convert", help="docx / PDF を作業フォルダ（document.md）に変換する")
+    c.add_argument("input", help="入力ファイル（.docx / .pdf）")
     c.add_argument("--profile", default="manual", help="paper / manual / magazine、または YAML のパス（既定: manual）")
     c.add_argument("-o", "--output", help="作業フォルダ（既定: work/<ファイル名>）")
-    c.add_argument("--track-changes", choices=["accept", "reject", "both"], help="変更履歴の扱い（既定はプロファイルの設定）")
+    c.add_argument("--track-changes", choices=["accept", "reject", "both"], help="変更履歴の扱い（docx だけ。既定はプロファイルの設定）")
     c.add_argument("--force", action="store_true", help="既存の document.md を上書きする")
     c.set_defaults(func=cmd_convert)
 

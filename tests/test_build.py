@@ -74,7 +74,7 @@ def test_build_pdf_from_converted(workdir, tmp_path):
     assert '#rbox("warning")[' in typ
     assert '#review("lost-textbox")[' in typ
     assert '#wrap-figure("right", [' in typ  # 回り込みの画像は本文と左右に並べる
-    assert "#block(width: 100%, align(center)[" in typ  # 中央にあった画像だけ中央に置く
+    assert "#block(width: 100%)[#set align(center)" in typ  # 中央にあった画像だけ中央に置く
 
 
 def test_typst_source(sample):
@@ -139,3 +139,70 @@ def test_toc_is_skipped_with_few_headings(sample, tmp_path):
     out = tmp_path / "out.pdf"
     assert cli.main(["build", str(sample), "--profile", "manual", "-o", str(out)]) == 0
     assert len(re.findall(rb"/Type\s*/Page\b", out.read_bytes())) == 1
+
+
+def test_document_can_turn_off_heading_numbers(sample):
+    # 見出しに元から番号がある文書（PDFから取り込んだ教科書など）は、YAML で番号を振らないようにできる
+    from reflow.render.typst import to_typst
+
+    assert "numbered-headings: true," in to_typst(sample, load("paper"))
+    md = sample / "document.md"
+    md.write_text(md.read_text(encoding="utf-8").replace("---\ntitle:", "---\nnumbered-headings: false\ntitle:", 1),
+                  encoding="utf-8")
+    assert "numbered-headings: false," in to_typst(sample, load("paper"))
+
+
+def test_figure_size_follows_columns(sample, tmp_path):
+    # width="NN%" は元の本文の幅に対する割合。2段組みでは段の幅に換算し、収まらない図は段をまたぐ
+    from reflow.render.typst import to_typst
+
+    md = sample / "document.md"
+    md.write_text(md.read_text(encoding="utf-8") + (
+        "\n![段の幅の図](media/fig-001.png){width=48%}\n\n"
+        "![ページの幅の図](media/fig-001.png){width=90%}\n\n"
+        "![](media/fig-001.png){width=10%}\n"
+    ), encoding="utf-8")
+    typ = to_typst(sample, load("paper"))
+    assert '#fit-image("media/fig-001.png", 100%)' in typ  # 段の幅いっぱい
+    assert '#place(top, float: true, scope: "parent"' in typ  # 段をまたぐ
+    assert '#fit-image("media/fig-001.png", 90%)' in typ
+    assert '#fit-image("media/fig-001.png", 21%)' in typ  # キャプションのない小さな画像は元の大きさ
+    # キャプションは左詰め、見出しはどのレベルも同じ大きさ
+    assert "show figure.caption: set align(left)" in typ
+    assert 'show heading: set text(font: reflow-config.sans, weight: "bold", size: 1.15em)' in typ
+
+
+def test_figure_placement_follows_source_position(sample):
+    # 元のページで占めていた位置（col / pos）に合わせて置く
+    from reflow.render.typst import to_typst
+
+    md = sample / "document.md"
+    md.write_text(md.read_text(encoding="utf-8") + (
+        '\n![上の図](media/fig-001.png){width=40% col="left" pos="top"}\n\n'
+        '![下の図](media/fig-001.png){width=41% col="right" pos="bottom"}\n\n'
+        '![中の図](media/fig-001.png){width=42% col="left" pos="middle"}\n\n'
+        '![またぐ図](media/fig-001.png){width=43% col="span" pos="bottom"}\n'
+    ), encoding="utf-8")
+    typ = to_typst(sample, load("paper"))
+
+    def before(caption):
+        return typ[:typ.index(caption)][-400:]
+
+    assert '#place(top, float: true, clearance: 1.2em)[' in before("上の図")
+    assert '#place(bottom, float: true, clearance: 1.2em)[' in before("下の図")
+    assert "#place(" not in before("中の図").split("下の図")[-1]  # 本文の流れの中
+    assert '#place(bottom, float: true, scope: "parent", clearance: 1.2em)[' in before("またぐ図")
+
+
+def test_box_is_framed_with_background(sample):
+    # 文章の囲みは、枠線と（あれば）背景の色の箱にする
+    from reflow.render.typst import to_typst
+
+    md = sample / "document.md"
+    md.write_text(md.read_text(encoding="utf-8") + (
+        '\n::: {.box border="true" background="#dfecf2"}\n**例題**\n\n囲みの本文。\n:::\n\n'
+        '::: {.box border="true"}\n枠線だけの囲み。\n:::\n'
+    ), encoding="utf-8")
+    typ = to_typst(sample, load("paper"))
+    assert '#panel(border: true, fill: rgb("#dfecf2"))[' in typ
+    assert "#panel(border: true, fill: none)[" in typ

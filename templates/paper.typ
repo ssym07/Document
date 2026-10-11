@@ -5,10 +5,9 @@ ${ reflow.typ() }
 #set page(columns: reflow-config.columns, margin: (x: 1.8cm, y: 2cm))
 #set columns(gutter: 1.5em)
 #set par(first-line-indent: (amount: 1em, all: true))
-#show heading: set text(size: 1em)
-#show heading.where(level: 1): set text(size: 1.1em)
 
 #place(top + center, float: true, scope: "parent", clearance: 2em)[
+  #set par(justify: false, first-line-indent: 0pt)
 $if(title)$
   #text(font: reflow-config.sans, size: 1.6em, weight: "bold")[$title$]
 $endif$

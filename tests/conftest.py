@@ -13,6 +13,17 @@ needs_typst = pytest.mark.skipif(not shutil.which("typst"), reason="typst がな
 
 
 @pytest.fixture(scope="session")
+def paper_pdf(tmp_path_factory) -> Path:
+    """Typst で組んだ、2段組みの論文風のPDF。"""
+    if not shutil.which("typst"):
+        pytest.skip("typst がない")
+    pytest.importorskip("pymupdf")
+    path = tmp_path_factory.mktemp("pdf") / "paper.pdf"
+    make_fixtures.make_paper_pdf(path)
+    return path
+
+
+@pytest.fixture(scope="session")
 def fixtures(tmp_path_factory) -> dict[str, Path]:
     d = tmp_path_factory.mktemp("fixtures")
     make_fixtures.make_styled(d / "styled.docx")

@@ -56,6 +56,8 @@ def candidates(paragraphs: list[Paragraph], skip: str | None = None) -> dict[str
         text = p.text.strip()
         if not text or p.numbered or p.size is None or len(text) > MAX_LEN or text.endswith(SENTENCE_END):
             continue
+        if sum(ch.isalnum() for ch in text) < 2:  # 「*」や「†」だけの段落
+            continue
         key = ast.squash(text)
         if p.size >= body + 1:
             big[key] = p.size
