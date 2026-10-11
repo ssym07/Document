@@ -128,7 +128,6 @@ def test_find_reviews():
 
 
 def test_later_commands(sample):
-    assert cli.main(["translate", str(sample)]) == 2
     assert cli.main(["reorder", str(sample)]) == 2
 
 

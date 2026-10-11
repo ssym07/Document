@@ -11,14 +11,14 @@ from ..profile import ROOT, Profile, ProfileError
 FILTER = ROOT / "filters" / "docx.lua"
 
 
-def build(workdir: Path, out: Path, profile: Profile) -> list[str]:
+def build(workdir: Path, out: Path, profile: Profile, *, source: str = "document.md") -> list[str]:
     warnings: list[str] = []
     # 囲みのクラス → Wordのスタイル名（style_map を逆にしたもの。最初に書かれた名前を使う）
     reverse: dict[str, str] = {}
     for style, cls in profile.style_map.items():
         reverse.setdefault(cls, style)
     args = [
-        "document.md",
+        source,
         "-f", pandoc.MD_READ,
         "-t", "docx",
         "-o", str(out.resolve()),

@@ -47,24 +47,25 @@ def variables(profile: Profile, *, show_review: bool, doc_meta: dict | None = No
     return args
 
 
-def to_typst(workdir: Path, profile: Profile, *, show_review: bool = False) -> str:
+def to_typst(workdir: Path, profile: Profile, *, show_review: bool = False, source: str = "document.md") -> str:
     template = profile.resolve(profile.get("render.pdf.template"))
     return pandoc.pandoc([
-        "document.md",
+        source,
         "-f", pandoc.MD_READ,
         "-t", "typst",
         "-s",
         f"--template={template}",
         f"--lua-filter={FILTER}",
-        *variables(profile, show_review=show_review, doc_meta=front_matter(workdir)),
+        *variables(profile, show_review=show_review, doc_meta=front_matter(workdir, source)),
     ], cwd=workdir)
 
 
-def build(workdir: Path, out: Path, profile: Profile, *, show_review: bool = False, keep_typ: bool = False) -> Path | None:
-    source = to_typst(workdir, profile, show_review=show_review)
+def build(workdir: Path, out: Path, profile: Profile, *, show_review: bool = False, keep_typ: bool = False,
+          source: str = "document.md") -> Path | None:
+    typ_source = to_typst(workdir, profile, show_review=show_review, source=source)
     # 画像の相対パスが document.md と同じになるように、作業フォルダの中に置いてコンパイルする
     typ = workdir / ("document.typ" if keep_typ else ".reflow-build.typ")
-    typ.write_text(source, encoding="utf-8")
+    typ.write_text(typ_source, encoding="utf-8")
     try:
         pandoc.run(["typst", "compile", "--root", str(workdir), str(typ), str(out.resolve())])
     finally:

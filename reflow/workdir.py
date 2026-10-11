@@ -14,9 +14,11 @@ class WorkdirError(RuntimeError):
     pass
 
 
-def document(workdir: Path) -> Path:
-    doc = workdir / "document.md"
+def document(workdir: Path, name: str = "document.md") -> Path:
+    doc = workdir / name
     if not doc.is_file():
+        if name != "document.md":
+            raise WorkdirError(f"{doc} がありません。先に `reflow translate` で訳文を作ってください。")
         raise WorkdirError(f"{doc} がありません。先に `reflow convert` で作業フォルダを作ってください。")
     return doc
 
@@ -37,9 +39,9 @@ def profile(workdir: Path, override: str | None = None) -> Profile:
     return load(name)
 
 
-def front_matter(workdir: Path) -> dict[str, Any]:
+def front_matter(workdir: Path, name: str = "document.md") -> dict[str, Any]:
     """document.md の先頭の YAML（なければ空）。"""
-    doc = workdir / "document.md"
+    doc = workdir / name
     if not doc.is_file():
         return {}
     text = doc.read_text(encoding="utf-8")

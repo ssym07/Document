@@ -520,39 +520,53 @@ metadata_block: top                # クレジット、署名をまとめて冒�
 
 ---
 
-## 翻訳（v0.3）
+## 翻訳（v0.3。英語 → 日本語）
 
 英語の論文を読むために、構造化した文書を段落ごとに翻訳します。PLaMo翻訳のファイル翻訳とは違い、ページのレイアウトを保つのではなく、**構造の単位で訳して組版し直します**。
 
+翻訳は、使うと決めたときだけ動かします。`reflow convert` と `reflow build` は翻訳しません。
+
+```
+1. reflow convert paper.pdf -o work/paper         # PDF / docx → document.md
+2. document.md を編集する
+3. reflow translate work/paper                    # （必要なときだけ）document.ja.md を作る
+4. document.ja.md を編集する（必要なら）
+5. reflow build work/paper --lang ja              # 訳文から組む（--lang を付けなければ原文から組む）
+```
+
+訳文の手直しは原文（document.md）には反映しません。
+
 ```bash
-reflow translate work/paper --to ja                 # document.ja.md を作る
-reflow build work/paper --lang ja -o paper.ja.pdf    # 訳文だけ
-reflow build work/paper --bilingual -o paper.bi.pdf  # 原文と訳文を段落ごとに交互に並べる
+pip install -e '.[translate]'                     # mlx-lm（初回だけ）
+reflow translate work/paper                       # 既定は 4bit のモデル
+reflow translate work/paper --model 8bit          # 質が高いが重い
+reflow translate work/paper --force               # 前の訳を使わず、すべて訳し直す
 ```
 
 ### しくみ
 
 ```
-document.md ─→ ブロックに分ける ─→ 訳さない部分を保護する ─→ 翻訳エンジン ─→ 元に戻す ─→ document.ja.md
+document.md ─→ 段落などに分ける ─→ 訳さない部分を記号（⟦1⟧）にする ─→ PLaMo翻訳 ─→ 元に戻す ─→ document.ja.md
 ```
 
 | 処理 | 内容 |
 |------|------|
-| 翻訳の単位 | 段落、見出し、キャプション、脚注。モデルの上限（8,192トークン）を超えないように、長い段落は文の区切りで分ける |
-| 保護するもの | 数式、引用（`[@ref1]`）、図表の参照（`@fig:...`）、化学式（`Nd^3+^`）、URL、コード。記号に置き換えてから訳し、訳したあとで元に戻す。戻せなかった段落には要確認の印を付ける |
-| 訳さないもの | 参考文献リスト、メタデータ |
-| キャッシュ | 原文の段落のハッシュ値と訳文を `translations/ja.yaml` に保存する。原文を直した段落だけを訳し直す |
-| 用語集 | `glossary.yaml`（例：`nitrogenase: ニトロゲナーゼ`）。訳したあとで、用語の訳し方がぶれていないかを確認し、レポートに出す |
+| 翻訳の単位 | 段落、見出し、キャプション、表のセル、リストの項目、脚注、タイトル。長い段落（1,500文字を超えるもの）は文の区切りで分けて訳す |
+| 保護するもの | 数式、引用（`[@ref1]`）、図表の参照（`@fig:...`）、上付きの引用番号（`^1,2^`）、コード、画像、リンク、脚注の印、ルビ。記号に置き換えてから訳し、訳したあとで元に戻す。戻せなかった段落は原文のまま残し、`translation-failed` の印を付ける |
+| 訳さないもの | 参考文献の一覧（References などの見出しの下）、もう日本語の段落、英字のない段落 |
+| 構造 | 見出しの階層、図、表、囲み、図の位置（`col` / `pos`）はそのまま残る |
+| キャッシュ | 原文の段落と訳文を `translations/ja.yaml` に保存する。原文を直した段落だけを訳し直す。訳すものがなければ、モデルを読み込まない |
+| 手で直した訳文 | `document.ja.md` を手で直した段落は、訳し直しても上書きしない。原文のほうが変わっていたら、手で直した訳を残して `translation-outdated` の印を付ける。段落を足したり消したりしていて照合できないときは、`document.ja.new.md` に出す |
+| 用語集 | `glossary.yaml`（例：`nitrogenase: ニトロゲナーゼ`）があれば、訳文で用語がそろっているかを確かめ、`translations/ja-report.md` に出す |
 
 ### 翻訳エンジン
 
-翻訳エンジンは差し替えられるようにします。
+今は PLaMo翻訳（plamo-2-translate、95億パラメータ）を手元のMac（MLX）で動かす方式だけです。
+既定は4bit（`mlx-community/plamo-2-translate`）で、`--model 8bit` かプロファイルの `translate.precision: 8bit` で
+8bit（`mlx-community/plamo-2-translate-8bit`）に切り替えられます。モデルは Hugging Face のキャッシュにあるものを使い、
+なければ初回だけダウンロードします。
 
-| エンジン | 実行場所 | 備考 |
-|----------|----------|------|
-| `plamo-local`（既定） | 手元のMac | plamo-2-translate（95億パラメータ）。MLXで動かす。既定は4bit（`mlx-community/plamo-2-translate`）、設定で8bit（`mlx-community/plamo-2-translate-8bit`）に切り替えられる |
-| `plamo-api` | クラウド | PLaMo API。翻訳に使えるかと料金は要確認 |
-| `deepl` / `claude` | クラウド | APIキーを設定して使う |
+エンジンは `reflow/translate/engine.py` で差し替えられる作りにしてあります（PLaMo API、DeepL、Claude などは未実装）。
 
 PLaMo翻訳のWebサービスは公開APIがないため、自動操作では使いません。
 
@@ -567,7 +581,8 @@ PLaMo翻訳のWebサービスは公開APIがないため、自動操作では使
 
 - 論文1本は、4bitで10分前後を見込む。訳すのは最初の1回だけで、あとはキャッシュを使う
 - Reflowでは、翻訳するときだけモデルを読み込み、訳し終えたら解放する（サーバーを常駐させない）
-- モデルは `mlx_lm.load(..., trust_remote_code=True)` で直接読み込む。plamo-translate-cli（v1.0.5）には、次の不具合があったため経由しない
+- モデルは直接読み込む（`mlx_lm.utils.load_model(path, trust_remote_code=True)`）。トークナイザは、モデルに付属の `tokenization_plamo.py` から直接読む。`mlx_lm.load()` を使うと、トークナイザを読むときにモデルの PyTorch 版のコードまで読み込み、`torch` を要求されるため
+- plamo-translate-cli（v1.0.5）には、次の不具合があったため経由しない
   - `mcp` の版の上限がなく、2系が入ると起動しない（`mcp<2` で回避）
   - モデルの付属コードが必要とする `torch` が依存に入っていない
   - 新しい `mlx-lm` では、`load()` に `trust_remote_code` を引数で渡す必要があるが、設定の辞書の中にしか書いていない

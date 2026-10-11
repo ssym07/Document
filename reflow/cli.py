@@ -1,4 +1,4 @@
-"""reflow のコマンド: convert / build / check（reorder / translate は v0.2 以降）。"""
+"""reflow のコマンド: convert / build / check / translate（reorder は今後）。"""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from .pandoc import ToolError
 from .profile import ProfileError, load
 from .render import docx as render_docx
 from .render import typst as render_typst
+from .translate.engine import TranslateError
 from .workdir import WorkdirError, document
 from .workdir import profile as workdir_profile
 
@@ -39,22 +40,25 @@ def cmd_convert(args: argparse.Namespace) -> int:
 
 def cmd_build(args: argparse.Namespace) -> int:
     workdir = Path(args.workdir)
-    document(workdir)
+    source = "document.md" if args.lang is None else f"document.{args.lang}.md"
+    document(workdir, source)
     profile = workdir_profile(workdir, args.profile)
-    out = Path(args.output) if args.output else Path(f"{workdir.resolve().name}.{args.to}")
+    suffix = f".{args.lang}" if args.lang else ""
+    out = Path(args.output) if args.output else Path(f"{workdir.resolve().name}{suffix}.{args.to}")
 
-    result = check(workdir)
+    result = check(workdir, source)
     if result.errors:
         _print_issues(CheckResult(errors=result.errors))
         print("組版できません。上のエラーを直してください。", file=sys.stderr)
         return 1
 
     if args.to == "pdf":
-        kept = render_typst.build(workdir, out, profile, show_review=args.show_review, keep_typ=args.keep_typ)
+        kept = render_typst.build(workdir, out, profile, show_review=args.show_review, keep_typ=args.keep_typ,
+                                  source=source)
         if kept:
             print(f"Typst のソース: {kept}")
     else:
-        for w in render_docx.build(workdir, out, profile):
+        for w in render_docx.build(workdir, out, profile, source=source):
             print(f"警告: {w}", file=sys.stderr)
     print(f"{out} を作りました（プロファイル: {profile.name}）")
     if result.reviews:
@@ -69,6 +73,31 @@ def cmd_check(args: argparse.Namespace) -> int:
         return 0
     _print_issues(result)
     return 0 if result.ok else 1
+
+
+def cmd_translate(args: argparse.Namespace) -> int:
+    from .translate import PlamoEngine, translate
+
+    workdir = Path(args.workdir)
+    document(workdir)
+    precision = args.model or workdir_profile(workdir).get("translate.precision") or "4bit"
+
+    def progress(n: int, total: int) -> None:
+        print(f"\r訳しています {n}/{total}", end="", file=sys.stderr, flush=True)
+
+    stats = translate(workdir, lambda: PlamoEngine(precision), force=args.force, progress=progress)
+    if stats.translated:
+        print(file=sys.stderr)
+    out = stats.new_file or workdir / "document.ja.md"
+    print(f"{out} を作りました（今回訳した {stats.translated}、前の訳を使った {stats.cached}、"
+          f"手で直した訳を残した {stats.kept_edits}、訳さなかった {stats.skipped}）")
+    if stats.new_file:
+        print("  document.ja.md の段落を足したり消したりしていたので、上書きせずに別のファイルに出しました。"
+              "差分を確かめて取り込んでください。")
+    if stats.failed or stats.outdated or stats.glossary:
+        print(f"  確認が必要な箇所があります（{workdir / 'translations' / 'ja-report.md'}）")
+    print(f"  組むときは `reflow build {workdir} --lang ja`")
+    return 0
 
 
 def cmd_later(version: str):
@@ -99,6 +128,7 @@ def parser() -> argparse.ArgumentParser:
     b.add_argument("--profile", help="プロファイルを変えて組む（既定は convert のときのもの）")
     b.add_argument("--show-review", action="store_true", help="要確認の箇所に枠を付けて組む")
     b.add_argument("--keep-typ", action="store_true", help="Typst のソース（document.typ）を残す")
+    b.add_argument("--lang", choices=["ja"], help="訳文（document.ja.md）から組む")
     b.set_defaults(func=cmd_build)
 
     k = sub.add_parser("check", help="壊れた参照、存在しない画像、未解決の要確認を一覧にする")
@@ -109,10 +139,12 @@ def parser() -> argparse.ArgumentParser:
     r.add_argument("workdir")
     r.set_defaults(func=cmd_later("v0.2"))
 
-    t = sub.add_parser("translate", help="（v0.3）document.md を翻訳する")
+    t = sub.add_parser("translate", help="document.md（英語）を日本語に訳して document.ja.md を作る（PLaMo 翻訳）")
     t.add_argument("workdir")
-    t.add_argument("--to", default="ja")
-    t.set_defaults(func=cmd_later("v0.3"))
+    t.add_argument("--to", choices=["ja"], default="ja", help="訳す言語（今は日本語だけ）")
+    t.add_argument("--model", choices=["4bit", "8bit"], help="PLaMo 翻訳のモデル（既定: 4bit。8bit は質が高いが重い）")
+    t.add_argument("--force", action="store_true", help="前の訳を使わず、すべて訳し直す")
+    t.set_defaults(func=cmd_translate)
     return p
 
 
@@ -120,7 +152,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser().parse_args(argv)
     try:
         return args.func(args)
-    except (ConvertError, ProfileError, WorkdirError, ToolError) as e:
+    except (ConvertError, ProfileError, WorkdirError, ToolError, TranslateError) as e:
         print(f"エラー: {e}", file=sys.stderr)
         return 1
 

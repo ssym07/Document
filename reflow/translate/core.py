@@ -1,0 +1,461 @@
+"""reflow translate: document.md（英語）→ document.ja.md（日本語）。
+
+段落、見出し、キャプション、表のセル、脚注を1つずつ訳す。構造（見出しの階層、図、表、囲み）はそのまま残す。
+
+- 訳さないもの：数式、引用、図表の参照、コード、画像、リンク、脚注の印。記号（⟦1⟧）に置き換えてから訳し、
+  訳したあとで元に戻す。戻せなかった段落は原文のまま残し、要確認の印（translation-failed）を付ける
+- 訳さない段落：参考文献の一覧、もう日本語の段落、英字のない段落
+- 訳文は translations/ja.yaml に、原文の段落ごとに保存する。原文を直した段落だけを訳し直す
+- document.ja.md を手で直した段落は上書きしない。原文が変わっていたら、手で直した訳を残して
+  要確認の印（translation-outdated）を付ける
+- glossary.yaml（英語 → 日本語の用語）があれば、訳文で用語がそろっているかをレポートに出す
+"""
+
+from __future__ import annotations
+
+import difflib
+import hashlib
+import re
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Callable
+
+import yaml
+
+from .. import ast, pandoc
+from ..ast import Element
+from ..workdir import document
+from .engine import Engine, TranslateError
+
+OUTPUT = "document.ja.md"
+CACHE = Path("translations") / "ja.yaml"
+STATE = Path("translations") / "ja.state.yaml"
+REPORT = Path("translations") / "ja-report.md"
+SEP = "<!-- reflow:sep -->"
+MARK = re.compile(r"⟦\s*(\d+)\s*⟧")
+REFERENCES = re.compile(r"^\W*(references?( and notes)?|bibliography|literature cited|works cited|参考文献|引用文献)\W*$", re.I)
+CJK = re.compile(r"[぀-ヿ㐀-鿿]")
+MAX_CHARS = 1500  # これより長い段落は、文の区切りで分けて訳す（モデルの上限 8,192 トークンに余裕を持たせる）
+
+# 訳さずに守るインライン要素
+PROTECT = {"Math", "Cite", "Code", "Image", "Note", "RawInline", "Link"}
+
+
+@dataclass
+class Unit:
+    """訳す単位（段落、見出し、キャプションの段落、表のセル、リストの項目）。"""
+
+    block: Element  # Para / Plain / Header（中身の inlines を置き換える）
+    skip: str = ""  # 訳さない理由（references / japanese / no-text）
+    protected: list[Element] = field(default_factory=list)
+    source: str = ""  # 守る要素を記号にした原文の Markdown
+    key: str = ""
+
+
+@dataclass
+class TranslateStats:
+    units: int = 0
+    translated: int = 0
+    cached: int = 0
+    skipped: int = 0
+    kept_edits: int = 0
+    outdated: list[str] = field(default_factory=list)
+    failed: list[str] = field(default_factory=list)
+    glossary: list[tuple[str, str, str]] = field(default_factory=list)  # （用語、訳語、原文の一部）
+    new_file: Path | None = None  # 手で直した訳文と構造が合わず、別のファイルに出したとき
+
+
+# --- 単位の取り出し ------------------------------------------------------------------
+
+
+def _inlines(block: Element) -> list[Element]:
+    return block["c"][2] if block["t"] == "Header" else block["c"]
+
+
+def _set_inlines(block: Element, inlines: list[Element]) -> None:
+    if block["t"] == "Header":
+        block["c"][2] = inlines
+    else:
+        block["c"] = inlines
+
+
+def collect(blocks: list[Element]) -> list[Unit]:
+    """訳す単位を文書の順に集める（参考文献の一覧は訳さない印を付ける）。"""
+    units: list[Unit] = []
+    ref_level: int | None = None
+
+    def walk(node: Any) -> None:
+        nonlocal ref_level
+        if isinstance(node, list):
+            for x in node:
+                walk(x)
+            return
+        if not isinstance(node, dict) or "t" not in node:
+            return
+        t = node["t"]
+        if t == "Header":
+            level = node["c"][0]
+            if ref_level is not None and level <= ref_level:
+                ref_level = None
+            text = ast.stringify(node["c"][2])
+            units.append(Unit(node))
+            if REFERENCES.match(text):
+                ref_level = level
+            return
+        if t in ("Para", "Plain"):
+            u = Unit(node)
+            if ref_level is not None:
+                u.skip = "references"
+            units.append(u)
+            # 脚注の中の段落も訳す
+            for x in node["c"]:
+                if x.get("t") == "Note":
+                    walk(x["c"])
+            return
+        if t in ("CodeBlock", "RawBlock", "HorizontalRule"):
+            return
+        walk(node.get("c"))
+
+    walk(blocks)
+    return units
+
+
+def _letters(text: str) -> tuple[int, int]:
+    latin = sum(1 for ch in text if ch.isascii() and ch.isalpha())
+    cjk = len(CJK.findall(text))
+    return latin, cjk
+
+
+def _mask(inlines: list[Element], protected: list[Element]) -> list[Element]:
+    """守る要素を ⟦n⟧ に置き換える（上付きの引用番号も守る）。"""
+    out: list[Element] = []
+    for x in inlines:
+        t = x["t"]
+        citation_sup = t == "Superscript" and re.fullmatch(r"[\d,\s–—−-]+", ast.stringify(x["c"]) or "x")
+        if t in PROTECT or citation_sup or (t == "Span" and ast.has_class(x, "ruby")):
+            protected.append(x)
+            out.append({"t": "Str", "c": f"⟦{len(protected)}⟧"})
+        elif t in ("Strong", "Emph", "Underline", "Strikeout", "Superscript", "Subscript", "SmallCaps"):
+            out.append({"t": t, "c": _mask(x["c"], protected)})
+        elif t == "Span":
+            out.append({"t": "Span", "c": [x["c"][0], _mask(x["c"][1], protected)]})
+        elif t == "Quoted":
+            out.append({"t": "Quoted", "c": [x["c"][0], _mask(x["c"][1], protected)]})
+        else:
+            out.append(x)
+    return out
+
+
+def _unmask(inlines: list[Element], protected: list[Element], used: list[int]) -> list[Element]:
+    """⟦n⟧ を元の要素に戻す。"""
+    out: list[Element] = []
+    for x in inlines:
+        t = x["t"]
+        if t == "Str" and MARK.search(x["c"]):
+            pos = 0
+            for m in MARK.finditer(x["c"]):
+                if m.start() > pos:
+                    out.append({"t": "Str", "c": x["c"][pos:m.start()]})
+                n = int(m.group(1))
+                if 1 <= n <= len(protected):
+                    out.append(protected[n - 1])
+                    used.append(n)
+                pos = m.end()
+            if pos < len(x["c"]):
+                out.append({"t": "Str", "c": x["c"][pos:]})
+        elif t in ("Strong", "Emph", "Underline", "Strikeout", "Superscript", "Subscript", "SmallCaps"):
+            out.append({"t": t, "c": _unmask(x["c"], protected, used)})
+        elif t in ("Span", "Quoted"):
+            out.append({"t": t, "c": [x["c"][0], _unmask(x["c"][1], protected, used)]})
+        else:
+            out.append(x)
+    return out
+
+
+def _to_markdown(inline_lists: list[list[Element]]) -> list[str]:
+    """インラインの並びを、まとめて Markdown の文字にする（Pandoc を1回だけ呼ぶ）。"""
+    if not inline_lists:
+        return []
+    blocks: list[Element] = []
+    for i, inl in enumerate(inline_lists):
+        if i:
+            blocks.append({"t": "RawBlock", "c": ["html", SEP]})
+        blocks.append({"t": "Para", "c": inl})
+    doc = {"pandoc-api-version": [1, 23, 1], "meta": {}, "blocks": blocks}
+    text = pandoc.write_from_json(doc, pandoc.MD_WRITE, ["--wrap=none"])
+    parts = text.split(SEP)
+    return [p.strip() for p in parts]
+
+
+def _from_markdown(texts: list[str]) -> list[list[Element]]:
+    """Markdown の文字を、まとめてインラインの並びに戻す。"""
+    if not texts:
+        return []
+    joined = f"\n\n{SEP}\n\n".join(t.replace("\n\n", " ") for t in texts)
+    doc = pandoc.read_json(["-f", pandoc.MD_READ], input=joined)
+    out: list[list[Element]] = [[]]
+    for b in doc["blocks"]:
+        if b["t"] == "RawBlock" and SEP in b["c"][1]:
+            out.append([])
+        elif b["t"] in ("Para", "Plain"):
+            if out[-1]:
+                out[-1].append({"t": "Space"})
+            out[-1].extend(b["c"])
+        else:  # 訳文が見出しやリストの記法として読まれたときは、文字のまま戻す
+            out[-1].append({"t": "Str", "c": ast.stringify(b)})
+    return out
+
+
+def _key(source: str) -> str:
+    return hashlib.sha256(source.encode("utf-8")).hexdigest()[:16]
+
+
+def _chunks(text: str) -> list[str]:
+    """長い段落を、文の区切りで MAX_CHARS 以下に分ける。"""
+    if len(text) <= MAX_CHARS:
+        return [text]
+    sentences = re.split(r"(?<=[.!?])\s+(?=[A-Z(⟦\[])", text)
+    out, cur = [], ""
+    for s in sentences:
+        if cur and len(cur) + len(s) + 1 > MAX_CHARS:
+            out.append(cur)
+            cur = s
+        else:
+            cur = f"{cur} {s}" if cur else s
+    if cur:
+        out.append(cur)
+    return out
+
+
+def _copy(x: Element) -> Element:
+    import copy
+
+    return copy.deepcopy(x)
+
+
+def _review(inlines: list[Element], reason: str) -> list[Element]:
+    return [{"t": "Span", "c": [ast.attr("", ["review"], {"reason": reason}), inlines]}]
+
+
+# --- 全体 -------------------------------------------------------------------------
+
+
+def _load_yaml(path: Path) -> dict:
+    if not path.is_file():
+        return {}
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError:
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _sha(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _units_markdown(doc: dict) -> list[str]:
+    """文書の訳す単位を Markdown の文字にしたもの（手で直したかどうかの照合用）。"""
+    units = collect(doc["blocks"])
+    return _to_markdown([_inlines(u.block) for u in units])
+
+
+def translate(workdir: Path, engine_factory: Callable[[], Engine], *, force: bool = False,
+              progress: Callable[[int, int], None] | None = None) -> TranslateStats:
+    src_path = document(workdir)
+    out_path = workdir / OUTPUT
+    cache_path, state_path = workdir / CACHE, workdir / STATE
+    cache: dict = {} if force else _load_yaml(cache_path)
+    state = _load_yaml(state_path)
+    stats = TranslateStats()
+
+    doc = pandoc.read_json(["-f", pandoc.MD_READ], input=src_path.read_text(encoding="utf-8"))
+    units = collect(doc["blocks"])
+    title = doc.get("meta", {}).get("title")
+    if title and title.get("t") == "MetaInlines":
+        units.insert(0, Unit({"t": "Plain", "c": title["c"]}))
+
+    masked = [_mask(_inlines(u.block), u.protected) for u in units]
+    for u, md, m in zip(units, _to_markdown(masked), masked):
+        u.source = md
+        u.key = _key(md)
+        latin, cjk = _letters(ast.stringify(m))  # 守る要素（画像の代替テキストなど）は数えない
+        if not u.skip:
+            if latin < 3:
+                u.skip = "no-text"
+            elif cjk > latin * 0.3:
+                u.skip = "japanese"
+    stats.units = len(units)
+    stats.skipped = sum(1 for u in units if u.skip)
+
+    # 前に出した訳文を手で直した段落。PLaMo が出した訳（machine）と違えば、手で直したものとみなす
+    edited: dict[int, str] = {}  # 前回の並びでの番号 → 手で直した訳文の Markdown
+    old_units = state.get("units", [])
+    old_keys: list[str] = [x["key"] for x in old_units]
+    if out_path.is_file() and old_units and not force:
+        current = pandoc.read_json(["-f", pandoc.MD_READ], input=out_path.read_text(encoding="utf-8"))
+        cur_md = _units_markdown(current)
+        if (current.get("meta", {}).get("title") or {}).get("t") == "MetaInlines":
+            cur_md = _to_markdown([current["meta"]["title"]["c"]]) + cur_md
+        if len(cur_md) != len(old_units):
+            stats.new_file = workdir / "document.ja.new.md"  # 段落を足したり消したりしていて、照合できない
+        else:
+            edited = {i: c for i, (c, x) in enumerate(zip(cur_md, old_units)) if c != x.get("machine")}
+
+    # 原文の並びの変化（前回 → 今回）。変わらない段落は手で直した訳を使い、変わった段落は訳し直す
+    new_keys = [u.key for u in units]
+    keep: dict[int, tuple[str, bool]] = {}  # 今回の番号 → （使う訳文、原文が変わったか）
+    if edited:
+        sm = difflib.SequenceMatcher(a=old_keys, b=new_keys, autojunk=False)
+        for tag, i1, i2, j1, j2 in sm.get_opcodes():
+            if tag == "equal":
+                for k in range(i2 - i1):
+                    if i1 + k in edited:
+                        keep[j1 + k] = (edited[i1 + k], False)
+            elif tag == "replace" and i2 - i1 == j2 - j1:
+                for k in range(i2 - i1):
+                    if i1 + k in edited:
+                        keep[j1 + k] = (edited[i1 + k], True)
+
+    # 訳す
+    todo = [i for i, u in enumerate(units) if not u.skip and i not in keep and u.key not in cache]
+    stats.cached = sum(1 for i, u in enumerate(units) if not u.skip and i not in keep and u.key in cache)
+    engine: Engine | None = None
+    try:
+        for n, i in enumerate(todo, 1):
+            if engine is None:
+                engine = engine_factory()
+            if progress:
+                progress(n, len(todo))
+            u = units[i]
+            ja = "".join(engine.translate(chunk) for chunk in _chunks(u.source))
+            cache[u.key] = {"source": u.source, "ja": ja, "engine": engine.name}
+            stats.translated += 1
+    finally:
+        if engine is not None:
+            engine.close()
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(yaml.safe_dump(cache, allow_unicode=True, sort_keys=False, width=1000), encoding="utf-8")
+
+    # PLaMo が出した訳文（記号を戻したもの）。手で直したかどうかを、次に訳すときに見分けるため
+    machine_src = [cache[u.key]["ja"] if (not u.skip and u.key in cache) else u.source for u in units]
+    machine_inl = _from_markdown(machine_src)
+    machine: list[str | None] = []
+    restore_ok: list[bool] = []
+    for u, inl in zip(units, machine_inl):
+        if u.skip:
+            machine.append(None)
+            restore_ok.append(True)
+            continue
+        if u.key not in cache:
+            machine.append(None)  # 訳していない（手で直した訳を残した段落）
+            restore_ok.append(True)
+            continue
+        used: list[int] = []
+        restored = _unmask(inl, [_copy(x) for x in u.protected], used)
+        ok = sorted(used) == list(range(1, len(u.protected) + 1))
+        restore_ok.append(ok)
+        machine.append(_to_markdown([restored])[0] if ok else None)
+
+    # 訳文を文書に入れる
+    texts: list[str] = []
+    for i, u in enumerate(units):
+        if i in keep:
+            texts.append(keep[i][0])
+        elif u.skip:
+            texts.append(u.source)
+        else:
+            texts.append(cache[u.key]["ja"])
+    parsed = _from_markdown(texts)
+    for i, (u, inl) in enumerate(zip(units, parsed)):
+        if u.skip:
+            continue
+        if i in keep:
+            stats.kept_edits += 1
+            if keep[i][1]:
+                inl = _review(inl, "translation-outdated")
+                stats.outdated.append(ast.stringify(_inlines(u.block))[:40])
+            _set_inlines(u.block, inl)
+            continue
+        used: list[int] = []
+        restored = _unmask(inl, u.protected, used)
+        if sorted(used) != list(range(1, len(u.protected) + 1)):
+            # 守った要素を戻せなかった（訳文で消えた・重なった）。原文のまま残す
+            _set_inlines(u.block, _review(_inlines(u.block), "translation-failed"))
+            stats.failed.append(ast.stringify(_inlines(u.block))[:40])
+            continue
+        _set_inlines(u.block, restored)
+
+    if title and title.get("t") == "MetaInlines":
+        title["c"] = units[0].block["c"]
+    _sync_figure_alt(doc["blocks"])
+    doc.setdefault("meta", {})["lang"] = {"t": "MetaInlines", "c": [{"t": "Str", "c": "ja"}]}
+
+    markdown = pandoc.write_from_json(doc, pandoc.MD_WRITE, ["-s", "--wrap=none"])
+    target = stats.new_file or out_path
+    target.write_text(markdown, encoding="utf-8")
+    if not stats.new_file:
+        out_doc = pandoc.read_json(["-f", pandoc.MD_READ], input=markdown)
+        gen_md = _units_markdown(out_doc)
+        if title and title.get("t") == "MetaInlines":
+            gen_md = _to_markdown([out_doc["meta"]["title"]["c"]]) + gen_md
+        state = {"output_sha": _sha(out_path), "units": [
+            {"key": u.key, "machine": (md if u.skip else machine[i]) if machine[i] is not None or u.skip else None}
+            for i, (u, md) in enumerate(zip(units, gen_md))
+        ]}
+        state_path.write_text(yaml.safe_dump(state, allow_unicode=True, sort_keys=False, width=1000), encoding="utf-8")
+
+    _check_glossary(workdir, units, cache, stats)
+    _write_report(workdir / REPORT, stats)
+    return stats
+
+
+def _sync_figure_alt(blocks: list[Element]) -> None:
+    """図の画像の代替テキストを、訳したキャプションにそろえる（ずれると Markdown の図の記法で書けない）。"""
+    import copy
+
+    for el in ast.iter_elements(blocks):
+        if el["t"] != "Figure":
+            continue
+        caption = [x for b in el["c"][1][1] if b["t"] in ("Plain", "Para") for x in b["c"]]
+        for img in ast.iter_elements(el["c"][2]):
+            if img["t"] == "Image":
+                img["c"][1] = copy.deepcopy(caption)
+
+
+def _check_glossary(workdir: Path, units: list[Unit], cache: dict, stats: TranslateStats) -> None:
+    glossary = _load_yaml(workdir / "glossary.yaml")
+    if not glossary:
+        return
+    for u in units:
+        if u.skip or u.key not in cache:
+            continue
+        ja = cache[u.key]["ja"]
+        for en, jp in glossary.items():
+            if re.search(rf"\b{re.escape(str(en))}\b", u.source, re.I) and str(jp) not in ja:
+                stats.glossary.append((str(en), str(jp), ast.stringify(_inlines(u.block))[:40]))
+
+
+def _write_report(path: Path, stats: TranslateStats) -> None:
+    lines = [
+        "# 翻訳レポート（英語 → 日本語）",
+        "",
+        "| 項目 | 数 |",
+        "|---|---|",
+        f"| 訳す単位（段落、見出し、キャプションなど） | {stats.units} |",
+        f"| 今回訳した | {stats.translated} |",
+        f"| 前に訳したものを使った | {stats.cached} |",
+        f"| 手で直した訳文を残した | {stats.kept_edits} |",
+        f"| 訳さなかった（参考文献、日本語、英字なし） | {stats.skipped} |",
+        f"| 訳せなかった（原文のまま。`translation-failed`） | {len(stats.failed)} |",
+        f"| 原文が変わった、手で直した訳文（`translation-outdated`） | {len(stats.outdated)} |",
+    ]
+    if stats.failed:
+        lines += ["", "## 訳せなかった段落", ""] + [f"- {t}" for t in stats.failed]
+    if stats.outdated:
+        lines += ["", "## 原文が変わったので、訳を確かめる段落", ""] + [f"- {t}" for t in stats.outdated]
+    if stats.glossary:
+        lines += ["", "## 用語集（glossary.yaml）と違う訳", "", "| 用語 | 訳語 | 段落 |", "|---|---|---|"]
+        lines += [f"| {en} | {jp} | {t} |" for en, jp, t in stats.glossary]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")

@@ -13,6 +13,8 @@ REVIEW_REASONS = {
     "lost-chart": "グラフやSmartArtを取り出せなかった",
     "low-confidence": "PDFの抽出やOCRの信頼度が低い",
     "math-image": "PDFの数式を文字に戻せず、画像にした。`$...$` で書き直すとよい",
+    "translation-failed": "数式や引用を訳文に戻せなかったので、原文のまま残した",
+    "translation-outdated": "手で直した訳文を残したが、原文が変わっている。訳を確かめる",
     "figure-image": "PDFの図（線や塗りで描いたもの、表として読めなかったもの）を、画像として切り出した",
     "table-from-pdf": "PDFの罫線と文字の位置から表を推定した。列の区切りと結合セルを確かめる",
 }

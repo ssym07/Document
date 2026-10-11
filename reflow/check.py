@@ -38,8 +38,8 @@ def _line_of(lines: list[str], needle: str) -> int | None:
     return None
 
 
-def check(workdir: Path) -> CheckResult:
-    md_path = document(workdir)
+def check(workdir: Path, name: str = "document.md") -> CheckResult:
+    md_path = document(workdir, name)
     text = md_path.read_text(encoding="utf-8")
     lines = text.splitlines()
     doc = pandoc.read_json(["-f", pandoc.MD_READ], input=text)
