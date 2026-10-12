@@ -10,7 +10,9 @@
     ------------------------------------------------------------------------
 
 段階の名前とできたこと（✓）は残し、その下のバーは同じ場所を書き換えて動かす。
-割合は「終わった段階 + 実行中の段階の進み具合」÷ 段階の数。
+割合は「終わった段階 + 実行中の段階の進み具合」÷ 段階の数。remaining（全体の残り秒を返す関数）があるときは、
+時間で「経過秒 ÷（経過秒 + 残り秒）」にする（翻訳のように、1つの段階が時間のほとんどを占めるとき）。
+残り秒がまだ分からない（None）間は、バーを止めておく。
 標準エラー出力に出す（標準出力には、最後の結果だけを出す）。
 端末でないとき（ファイルやパイプ）は、バーと途中の様子は出さない。
 翻訳中は、バーの上に残り時間（残り時間：372秒）も出す。「残り時間：」は動かさず、値だけを段落の半分の速さ
@@ -196,6 +198,10 @@ class Progress:
         self._eta_source: Callable[[], str] = lambda: ""  # 残り時間の文字を返す関数（いま訳している単位のもの）
         self._eta_frames: Iterator[str] | None = None  # 残り時間の表示のコマ（段階の中で続ける）
         self._bar_fill: int | None = None  # 訳している間に動かす # の数（None ならいまの割合のとおり）
+        self.remaining: Callable[[], float | None] | None = None  # 全体の残り秒を返す関数。あればバーを時間で進める
+                                                                  # （None を返す間は、まだ分からないので止めておく）
+        self._started: float | None = None  # 最初の段階を始めた時刻
+        self._time_fraction = 0.0  # 時間で進めたバーの割合の最大（残り秒の見積もりが増えても、バーは戻さない）
 
     # --- 表示 ---
 
@@ -204,6 +210,13 @@ class Progress:
         return hasattr(self.out, "isatty") and self.out.isatty()
 
     def fraction(self) -> float:
+        if self.remaining is not None:
+            rest = self.remaining()
+            if rest is not None and self._started is not None:
+                elapsed = time.monotonic() - self._started
+                f = elapsed / (elapsed + rest) if elapsed + rest > 0 else 1.0
+                self._time_fraction = max(self._time_fraction, min(f, 1.0))
+            return self._time_fraction
         if self.total <= 0:
             return 1.0
         done = self.n - (1 if self._current is not None else 0)
@@ -250,6 +263,8 @@ class Progress:
         self.n += 1
         step = Step(self)
         step._start = time.monotonic()  # type: ignore[attr-defined]
+        if self._started is None:
+            self._started = step._start  # type: ignore[attr-defined]
         self._current = step
         self._note = ""
         self._print(f"▶ {label}")

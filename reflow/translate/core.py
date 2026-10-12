@@ -392,6 +392,8 @@ def translate(workdir: Path, engine_factory: Callable[[], Engine], *, force: boo
     cache: dict = {} if force else _load_yaml(cache_path)
     state = _load_yaml(state_path)
     stats = TranslateStats()
+    # バーは時間で進める。訳す時間が見積もれるまでは止めておく
+    progress.remaining = lambda: None
 
     step = progress.begin("原文を読み、訳す単位を集める（段落、見出し、キャプション…）")
     doc = pandoc.read_json(["-f", pandoc.MD_READ], input=src_path.read_text(encoding="utf-8"))
@@ -454,6 +456,7 @@ def translate(workdir: Path, engine_factory: Callable[[], Engine], *, force: boo
     timing: list[dict] = []  # 単位ごとにかかった時間（ja-timing.csv）
     try:
         if not todo:  # 訳すものがなければ、モデルを読み込まない（番号をそろえるため、段階は表示する）
+            progress.remaining = lambda: 0.0  # 残りはすぐ終わる
             for label in ("PLaMo 翻訳のモデルを読み込む", "訳す（0 単位）"):
                 step = progress.begin(label)
                 step.done("不要（すべて前の訳を使う）")
@@ -461,15 +464,17 @@ def translate(workdir: Path, engine_factory: Callable[[], Engine], *, force: boo
         else:
             step = progress.begin("PLaMo 翻訳のモデルを読み込む")
             engine = engine_factory()
+            texts = {i: ast.stringify(_inlines(units[i].block)) for i in todo}
+            total = sum(_chars(t) for t in texts.values())
+            average, steady = _load_speed(engine.name)
+            guess = total * average if average else None
+            # ここからバーは時間で進める（読み込む間は、残り秒を訳す時間の見込みとする）
+            progress.remaining = lambda: guess
             if hasattr(engine, "load"):
                 engine.load()
             step.done(engine.name)
             progress.finish(step)
-            texts = {i: ast.stringify(_inlines(units[i].block)) for i in todo}
-            total = sum(_chars(t) for t in texts.values())
             streams = "on_progress" in inspect.signature(engine.translate).parameters
-            average, steady = _load_speed(engine.name)
-            guess = total * average if average else None
             if guess is None:
                 guess_label = "推定 不明（初めて使うエンジン）"
             else:
@@ -481,6 +486,16 @@ def translate(workdir: Path, engine_factory: Callable[[], Engine], *, force: boo
             def rest_speed(elapsed: float, done: int) -> float | None:
                 return _rest_speed(steady, slow[0], slow[1], elapsed, done)
 
+            current: list[Callable[[], int]] = [lambda: stats.source_chars]  # いま訳している単位の done_chars
+
+            def time_left() -> float | None:
+                # バーを時間で進めるための残り秒（「------」の間も、見積もれれば使う）
+                done = current[0]()
+                speed = rest_speed(time.monotonic() - started, done) or average
+                return (total - done) * speed if speed else None
+
+            progress.remaining = time_left
+
             for n, i in enumerate(todo, 1):
                 u = units[i]
                 size = _chars(texts[i])
@@ -490,6 +505,8 @@ def translate(workdir: Path, engine_factory: Callable[[], Engine], *, force: boo
                 def done_chars(size=size, made=made, ratio=ratio) -> int:
                     # できた訳文の文字数から、原文の何文字目まで訳したかを見積もる（単位が終わるまでは size を超えない）
                     return stats.source_chars + min(int(sum(made) / ratio), max(size - 1, 0))
+
+                current[0] = done_chars
 
                 def done_label(done_chars=done_chars) -> str:
                     return f"{done_chars():>{len(f'{total:,}')},}/{total:,} 文字完了："
@@ -545,6 +562,7 @@ def translate(workdir: Path, engine_factory: Callable[[], Engine], *, force: boo
                       f"かかった時間 {duration(stats.seconds)}" +
                       (f"（推定 {'' if guess < 60 else '約'}{_minutes(guess)}）" if guess is not None else ""))
             step.timed = False  # かかった時間は上で出した
+            progress.remaining = lambda: 0.0  # 訳し終えたら、残りの書き出しはすぐ終わる
             progress.finish(step)
     finally:
         if engine is not None:

@@ -28,3 +28,33 @@ def test_eta_cycle_types_chars_then_pauses():
     frames = list(eta_cycle("372秒"))
     assert frames[:5] == ["", "3", "37", "372", "372秒"]
     assert frames[5:] == ["372秒"] * PAUSE
+
+
+def test_fraction_follows_time_and_never_goes_back(monkeypatch):
+    import io
+
+    from reflow import progress
+
+    now = [100.0]
+    monkeypatch.setattr(progress.time, "monotonic", lambda: now[0])
+    pr = progress.Progress(4, out=io.StringIO())
+    pr.begin("読む")
+    rest = [30.0]
+    pr.remaining = lambda: rest[0]
+    now[0] += 10  # 10 秒たって、残り 30 秒 → 25%
+    assert pr.fraction() == 0.25
+    rest[0] = 90.0  # 残り秒の見積もりが増えても、バーは戻さない
+    assert pr.fraction() == 0.25
+    rest[0] = 0.0
+    assert pr.fraction() == 1.0
+
+
+def test_fraction_waits_while_remaining_is_unknown():
+    import io
+
+    from reflow import progress
+
+    pr = progress.Progress(4, out=io.StringIO())
+    pr.remaining = lambda: None  # 時間で進めるが、まだ見積もれない
+    pr.finish(pr.begin("読む"))
+    assert pr.fraction() == 0.0  # 段階の数（25%）では進めない
