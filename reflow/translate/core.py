@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import difflib
 import hashlib
+import inspect
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -57,6 +58,8 @@ class Unit:
 class TranslateStats:
     units: int = 0
     translated: int = 0
+    source_chars: int = 0  # 今回訳した原文の文字数（空白を除く）
+    ja_chars: int = 0  # できた訳文の文字数（空白を除く）
     cached: int = 0
     skipped: int = 0
     kept_edits: int = 0
@@ -208,6 +211,14 @@ def _from_markdown(texts: list[str]) -> list[list[Element]]:
         else:  # 訳文が見出しやリストの記法として読まれたときは、文字のまま戻す
             out[-1].append({"t": "Str", "c": ast.stringify(b)})
     return out
+
+
+JA_PER_EN = 0.52  # 訳文の文字数 ÷ 原文の文字数（英語 → 日本語。空白を除く）の最初の見込み
+
+
+def _chars(text: str) -> int:
+    """文字数（空白と改行は数えない）。"""
+    return sum(1 for ch in text if not ch.isspace())
 
 
 def _key(source: str) -> str:
@@ -364,15 +375,37 @@ def translate(workdir: Path, engine_factory: Callable[[], Engine], *, force: boo
                 engine.load()
             step.done(engine.name)
             progress.finish(step)
-            step = progress.begin(f"訳す（{len(todo)} 単位）")
+            texts = {i: ast.stringify(_inlines(units[i].block)) for i in todo}
+            total = sum(_chars(t) for t in texts.values())
+            streams = "on_progress" in inspect.signature(engine.translate).parameters
+            step = progress.begin(f"訳す（{len(todo)} 単位、{total:,} 文字）")
             for n, i in enumerate(todo, 1):
                 u = units[i]
+                size = _chars(texts[i])
+                made = [0, 0]  # この単位で、前の区切りまでにできた訳文の文字数、いまの区切りでできた文字数
+                ratio = stats.ja_chars / stats.source_chars if stats.source_chars else JA_PER_EN
+
+                def done_label(size=size, made=made, ratio=ratio) -> str:
+                    # できた訳文の文字数から、原文の何文字目まで訳したかを見積もる（単位が終わるまでは size を超えない）
+                    est = min(int(sum(made) / ratio), max(size - 1, 0))
+                    return f"{stats.source_chars + est:>{len(f'{total:,}')},}/{total:,} 文字完了："
+
+                def on_progress(out: str, made=made) -> None:
+                    made[1] = _chars(out)
+
                 # 訳している間、段落を0.1秒ごとに1文字ずつ書き足して出す（終わりに .... を付けて少し止まる。バーの # も同じ）
-                with step.typing("訳している段落：", ast.stringify(_inlines(u.block)), (n - 1) / len(todo)):
-                    ja = "".join(engine.translate(chunk) for chunk in _chunks(u.source))
+                with step.typing(done_label, texts[i], (n - 1) / len(todo)):
+                    parts = []
+                    for chunk in _chunks(u.source):
+                        parts.append(engine.translate(chunk, on_progress=on_progress) if streams
+                                     else engine.translate(chunk))
+                        made[0], made[1] = made[0] + _chars(parts[-1]), 0
+                    ja = "".join(parts)
                 cache[u.key] = {"source": u.source, "ja": ja, "engine": engine.name}
                 stats.translated += 1
-            step.done(f"{stats.translated} 単位を訳した")
+                stats.source_chars += _chars(texts[i])
+                stats.ja_chars += _chars(ja)
+            step.done(f"{stats.translated} 単位、{stats.source_chars:,} 文字を訳した（訳文 {stats.ja_chars:,} 文字）")
             progress.finish(step)
     finally:
         if engine is not None:

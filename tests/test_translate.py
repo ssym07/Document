@@ -191,3 +191,28 @@ def test_translate_checkpoints(work, capsys):
     translate(work, lambda: FakeEngine(), progress=Progress(4))
     err = capsys.readouterr().err
     assert err.count("✓") == 4 and "不要" in err
+
+
+def test_counts_translated_chars(work, capsys):
+    from reflow.progress import Progress
+
+    stats = translate(work, lambda: FakeEngine(), progress=Progress(4))
+    assert stats.source_chars > 0 and stats.ja_chars > 0
+    assert f"{stats.source_chars:,} 文字を訳した" in capsys.readouterr().err
+    stats = translate(work, lambda: FakeEngine())  # 前の訳を使うだけなら 0 文字
+    assert stats.source_chars == 0
+
+
+def test_streaming_engine_reports_progress(work):
+    seen = []
+
+    class Streaming(FakeEngine):
+        def translate(self, text, on_progress=None):
+            out = super().translate(text)
+            for k in range(1, len(out) + 1):
+                on_progress(out[:k])
+                seen.append(k)
+            return out
+
+    stats = translate(work, lambda: Streaming())
+    assert seen and stats.translated and stats.ja_chars > 0

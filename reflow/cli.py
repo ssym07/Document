@@ -174,6 +174,8 @@ def cmd_translate(args: argparse.Namespace) -> int:
     out = stats.new_file or workdir / "document.ja.md"
     print(f"{out} を作りました（今回訳した {stats.translated}、前の訳を使った {stats.cached}、"
           f"手で直した訳を残した {stats.kept_edits}、訳さなかった {stats.skipped}）")
+    if stats.translated:
+        print(f"  今回訳した文字数：原文 {stats.source_chars:,} 文字 → 訳文 {stats.ja_chars:,} 文字")
     if stats.new_file:
         print("  document.ja.md の段落を足したり消したりしていたので、上書きせずに別のファイルに出しました。"
               "差分を確かめて取り込んでください。")

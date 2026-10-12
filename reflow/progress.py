@@ -22,7 +22,7 @@ import threading
 import time
 import unicodedata
 from contextlib import contextmanager
-from typing import Generator, Iterator, TextIO
+from typing import Callable, Generator, Iterator, TextIO
 
 BAR_MAX = 80  # バーの幅の上限（文字）
 
@@ -108,10 +108,11 @@ class Step:
         self._progress._live(text)
 
     @contextmanager
-    def typing(self, prefix: str, text: str, fraction: float | None = None,
+    def typing(self, prefix: str | Callable[[], str], text: str, fraction: float | None = None,
                interval: float = 0.1) -> Generator[None, None, None]:
         """with の間、text を interval 秒ごとに1文字ずつ書き足して出す（text_cycle を繰り返す）。
-        バーの # も同じように、0 からいまの割合の位置まで1つずつ増やす（bar_cycle を繰り返す）。"""
+        バーの # も同じように、0 からいまの割合の位置まで1つずつ増やす（bar_cycle を繰り返す）。
+        prefix に関数を渡すと、コマごとに呼んで頭の文字を最新にする（翻訳中の「xx/yy 文字完了」）。"""
         if fraction is not None:
             self.fraction = min(max(fraction, 0.0), 1.0)
         pr = self._progress
@@ -124,9 +125,13 @@ class Step:
         def width() -> int:
             return min(shutil.get_terminal_size((BAR_MAX, 20)).columns, BAR_MAX)
 
+        def head() -> str:  # 頭に付ける文字（関数なら、コマごとに呼んで最新にする）
+            return prefix() if callable(prefix) else prefix
+
         def lines() -> Iterator[str]:
             while True:
-                yield from text_cycle(prefix, text, width() - 1)
+                for body in text_cycle("", text, width() - 1 - _width(head())):
+                    yield head() + body
 
         def fills() -> Iterator[int]:
             while True:

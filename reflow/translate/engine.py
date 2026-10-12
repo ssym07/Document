@@ -16,7 +16,7 @@ import importlib.util
 import os
 import platform
 from pathlib import Path
-from typing import Protocol
+from typing import Callable, Protocol
 
 
 class TranslateError(RuntimeError):
@@ -26,7 +26,7 @@ class TranslateError(RuntimeError):
 class Engine(Protocol):
     name: str
 
-    def translate(self, text: str) -> str: ...
+    def translate(self, text: str) -> str: ...  # on_progress（できた分の訳文を受け取る）を取れるエンジンもある
 
     def close(self) -> None: ...
 
@@ -96,16 +96,21 @@ class PlamoEngine:
         self._hf_tok = mod.Plamo2Tokenizer.from_pretrained(str(path))
         self._tok = TokenizerWrapper(self._hf_tok, eos_token_ids=[1, 4])
 
-    def translate(self, text: str) -> str:
+    def translate(self, text: str, on_progress: Callable[[str], None] | None = None) -> str:
+        """訳す。on_progress には、トークンができるたびに、それまでにできた訳文を渡す。"""
         self._load()
-        from mlx_lm import generate
+        from mlx_lm import stream_generate
 
         prompt = self._hf_tok.apply_chat_template(
             [{"role": "user", "content": text}], add_generation_prompt=True, tokenize=False,
             source_language="English", target_language="Japanese",
         )
         # 日本語の訳はトークン数が原文と同じくらい。余裕を見て原文の文字数まで
-        out = generate(self._model, self._tok, prompt=prompt, max_tokens=max(256, len(text)))
+        out = ""
+        for r in stream_generate(self._model, self._tok, prompt=prompt, max_tokens=max(256, len(text))):
+            out += r.text
+            if on_progress:
+                on_progress(out)
         return out.strip()
 
     def close(self) -> None:
