@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -18,6 +19,19 @@ MD_WRITE = "markdown-simple_tables-multiline_tables"
 
 class ToolError(RuntimeError):
     pass
+
+
+def _add_tool_paths() -> None:
+    """Homebrew の場所を PATH に足す。Finder から起動した Reflow.app など、
+    ターミナルの設定を読まない環境では、pandoc と typst が見つからないため。"""
+    paths = os.environ.get("PATH", "").split(os.pathsep)
+    for extra in ("/opt/homebrew/bin", "/usr/local/bin"):
+        if os.path.isdir(extra) and extra not in paths:
+            paths.append(extra)
+    os.environ["PATH"] = os.pathsep.join(p for p in paths if p)
+
+
+_add_tool_paths()
 
 
 def require(cmd: str) -> str:

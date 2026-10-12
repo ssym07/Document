@@ -206,7 +206,7 @@ def parser() -> argparse.ArgumentParser:
     m.add_argument("workdir", nargs="?", help="作業フォルダの名前かパス（省略：いまいるフォルダ）")
     m.set_defaults(func=cmd_menu)
 
-    a = sub.add_parser("install-app", help="Finder から使う Reflow.app を作る（~/Applications/Reflow.app）")
+    a = sub.add_parser("install-app", help="Finder から使う Reflow.app を作る（/Applications/Reflow.app）")
     a.add_argument("--dest", help="作る場所")
     a.set_defaults(func=cmd_install_app)
 

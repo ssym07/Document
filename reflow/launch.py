@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import os
 import shlex
 import shutil
 import subprocess
@@ -115,19 +116,36 @@ on open theFiles
 			set editor to "terminal"
 		end if
 		try
-			set msg to do shell script "@PYTHON@ -m reflow.cli open --editor " & editor & " " & quoted form of p & " 2>/dev/null"
+			set msg to do shell script "@PYTHON@ -m reflow.cli open --editor " & editor & " " & quoted form of p
 			display notification msg with title "Reflow"
 		on error errMsg
-			display dialog errMsg buttons {"OK"} default button "OK" with title "Reflow（エラー）" with icon stop
+			-- 進み具合の行は省いて、最後の行（エラー: …）を出す
+			set lastLine to errMsg
+			try
+				set lastLine to paragraph -1 of errMsg
+			end try
+			display dialog lastLine buttons {"OK"} default button "OK" with title "Reflow（エラー）" with icon stop
 		end try
 	end repeat
 end open
 '''
 
 
+def default_app_path() -> Path:
+    """Reflow.app を置く場所。Finder の「アプリケーション」（/Applications）。書き込めなければ ~/Applications。"""
+    system = Path("/Applications")
+    if system.is_dir() and os.access(system, os.W_OK):
+        return system / "Reflow.app"
+    return Path.home() / "Applications" / "Reflow.app"
+
+
+LSREGISTER = ("/System/Library/Frameworks/CoreServices.framework/Frameworks/"
+              "LaunchServices.framework/Support/lsregister")
+
+
 def install_app(dest: Path | None = None) -> Path:
-    """Finder から使う Reflow.app を作る（~/Applications/Reflow.app）。"""
-    dest = dest or Path.home() / "Applications" / "Reflow.app"
+    """Finder から使う Reflow.app を作る（/Applications/Reflow.app）。"""
+    dest = dest or default_app_path()
     dest.parent.mkdir(parents=True, exist_ok=True)
     if not shutil.which("osacompile"):
         raise LaunchError("osacompile がありません（macOS でだけ作れます）。")
@@ -137,4 +155,6 @@ def install_app(dest: Path | None = None) -> Path:
     proc = subprocess.run(["osacompile", "-o", str(dest), "-e", script], capture_output=True, text=True)
     if proc.returncode != 0:
         raise LaunchError(f"Reflow.app を作れませんでした: {proc.stderr.strip()}")
+    if Path(LSREGISTER).exists():  # Finder の「このアプリケーションで開く」にすぐ出るように登録する
+        subprocess.run([LSREGISTER, "-f", str(dest)], capture_output=True)
     return dest

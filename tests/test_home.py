@@ -25,8 +25,15 @@ def test_workdir_for_same_and_different_files(tmp_path, reflow_home):
     assert first == reflow_home / "report" and not existing
     first.mkdir()
     (first / "meta.yaml").write_text(f"source: {a}\n", encoding="utf-8")
+    (first / "document.md").write_text("x", encoding="utf-8")
     assert home.workdir_for(a) == (first, True)  # 同じファイル → 既存の作業フォルダ
+    (first / "document.md").write_text("x", encoding="utf-8")
     assert home.workdir_for(b) == (reflow_home / "report-2", False)  # 別のファイル → 番号を付ける
+    stopped = reflow_home / "stopped"
+    (stopped / "media").mkdir(parents=True)  # 取り込みが途中で止まった（document.md がない）
+    c = tmp_path / "stopped.pdf"
+    c.write_bytes(b"%PDF")
+    assert home.workdir_for(c) == (stopped, False)  # 使い直す
 
 
 def test_resolve(tmp_path, reflow_home, monkeypatch):
@@ -90,3 +97,17 @@ def test_install_app(tmp_path):
     assert (app / "Contents" / "Resources" / "Scripts" / "main.scpt").is_file()
     src = subprocess.run(["osadecompile", str(app)], capture_output=True, text=True).stdout
     assert "reflow.cli open --editor" in src and "VS Code で編集" in src and "ターミナルで確認" in src
+
+
+def test_tool_paths_are_found_without_shell_profile(monkeypatch):
+    # Finder から起動したとき（PATH に Homebrew がない）でも、pandoc と typst を見つける
+    import os
+
+    from reflow import pandoc
+
+    monkeypatch.setenv("PATH", "/usr/bin:/bin")
+    pandoc._add_tool_paths()
+    path = os.environ["PATH"].split(os.pathsep)
+    for d in ("/opt/homebrew/bin", "/usr/local/bin"):
+        if os.path.isdir(d):
+            assert d in path

@@ -104,7 +104,7 @@ pip install -e '.[pdf]'   # PDFを取り込まないなら pip install -e . だ�
 ### いちばん手軽な使い方（Finder から）
 
 ```bash
-reflow install-app        # 最初に1回だけ。~/Applications/Reflow.app を作る
+reflow install-app        # 最初に1回だけ。/Applications/Reflow.app を作る
 ```
 
 Finder で PDF / docx を右クリック →「このアプリケーションで開く」→「Reflow」を選ぶと、取り込んだあと、毎回次のどちらかで開けます（Dock に置いた Reflow.app にファイルをドラッグしても同じ）。

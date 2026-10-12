@@ -64,8 +64,8 @@ def workdir_for(source: Path, base: Path | None = None) -> tuple[Path, bool]:
     n = 1
     while True:
         cand = base / (name if n == 1 else f"{name}-{n}")
-        if not cand.exists():
-            return cand, False
+        if not cand.exists() or not (cand / "document.md").exists():
+            return cand, False  # まだないか、取り込みが途中で止まった作業フォルダ（使い直す）
         if _source_of(cand) == source:
             return cand, True
         n += 1
