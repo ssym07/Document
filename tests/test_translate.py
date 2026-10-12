@@ -154,7 +154,7 @@ def test_build_from_translation(work, tmp_path):
     assert "訳:Introduction" in typ
     out = tmp_path / "x.pdf"
     with pytest.raises(SystemExit):
-        cli.main(["build", str(work), "--lang", "en", "-o", str(out)])  # 英語の訳文はない
+        cli.main(["build", str(work), "--lang", "ja", "-o", str(out)])  # --lang はなくなった（訳文があれば訳文から組む）
 
 
 def test_repeated_marks_are_restored(work):

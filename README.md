@@ -101,49 +101,78 @@ pip install -e '.[pdf]'   # PDFを取り込まないなら pip install -e . だ�
 
 ## 使い方
 
-### 1. 取り込む
+### いちばん手軽な使い方（Finder から）
 
 ```bash
-reflow convert manuscript.docx --profile manual -o work/manuscript
-reflow convert paper.pdf --profile paper -o work/paper     # PDF も同じ
+reflow install-app        # 最初に1回だけ。~/Applications/Reflow.app を作る
 ```
 
-`work/manuscript/` に作業用のフォルダができます。PDFから取り込んだときの扱いは「[PDFの取り込み](#pdfの取り込みv02)」を見てください。
+Finder で PDF / docx を右クリック →「このアプリケーションで開く」→「Reflow」を選ぶと、取り込んだあと、毎回次のどちらかで開けます（Dock に置いた Reflow.app にファイルをドラッグしても同じ）。
 
-### 2. 編集する
+- **VS Code で編集**（ちゃんと直すとき）：作業フォルダと document.md が開く。⌘⇧B で PDF を組む。「タスクの実行」から「訳す」「原文から PDF を組む」も選べる
+- **ターミナルで確認**（中身を見て訳したいとき）：WezTerm が作業フォルダで開き、番号で選ぶメニューが出る
 
-`work/manuscript/document.md` を好きなエディタで編集します。
-まず `report.md` を開き、変換で失われた要素と、確認が必要な箇所に目を通してください。
+```
+Reflow — biwako（要確認 22 か所・訳文なし）
+  1. 原文を見る（document.md）       ← nano で開く（REFLOW_VIEWER で変えられる）
+  3. 訳す（英語 → 日本語。PLaMo）
+  4. PDF を組む（訳文があれば訳文から）
+  5. 原文から PDF を組む
+  6. いちばん新しい PDF を開く
+  7. 要確認の一覧を見る
+  v. VS Code で開く
+  r. 取り込み直す（document.md を上書きする）
+  q. 終わる
+```
 
-### 3. 組版する
+同じファイルをもう一度開くと、取り込み直さずに、前の作業フォルダ（編集や訳文）をそのまま開きます。
+
+### 作業フォルダ
+
+作業フォルダは `~/Documents/Reflow/<名前>/` に作ります。名前は元のファイル名から拡張子を除いたもので、空白や括弧は `_` にします（`PBL演習 徳留先生 レポート.docx` → `PBL演習_徳留先生_レポート`）。
+同じ名前の別のファイルを取り込んだときは `-2`、`-3` … を付けます。作業フォルダは、あとから好きな名前に変えてもかまいません。
+
+置き場所と、取り込むときの既定のプロファイルは、`~/.config/reflow/config.yaml` で変えられます（環境変数 `REFLOW_HOME` でも置き場所を変えられます）。
+
+```yaml
+home: ~/Documents/Reflow
+profile: paper
+```
+
+### コマンドで使う
+
+作業フォルダは、名前（`biwako`）でもパスでも指定でき、作業フォルダの中にいれば省略できます。
 
 ```bash
-reflow build work/manuscript -o manuscript.pdf            # PDF
-reflow build work/manuscript --to docx -o manuscript.docx # Wordで返すとき
+reflow convert paper.pdf --profile paper    # 取り込む → ~/Documents/Reflow/paper/
+reflow translate paper                      # （必要なときだけ）英語 → 日本語。document.ja.md を作る
+reflow build paper                          # PDF を組む。訳文があれば訳文から → paper.ja.pdf、なければ原文から → paper.pdf
+reflow build paper --original               # 訳文があっても原文から組む
+reflow check paper                          # 壊れた参照、存在しない画像、未解決の「要確認」を一覧にする
+reflow menu paper                           # 番号で選ぶメニュー
+reflow open paper.pdf --editor terminal     # 取り込んで WezTerm で開く（--editor vscode なら VS Code）
 ```
+
+PDF は作業フォルダの中にできます。`-o` で好きな場所に出すこともできます。
+
+`reflow build` のオプション：
 
 | オプション | 内容 |
 |------------|------|
+| `--original` | 訳文（document.ja.md）があっても原文（document.md）から組む |
+| `--to docx` | Word で出す |
 | `--profile <名前>` | 取り込んだときとは別のプロファイルで組む |
 | `--show-review` | 要確認の箇所に赤い破線の枠を付けて組む（既定では枠を付けない） |
 | `--keep-typ` | Typst のソースを `document.typ` として残す（テンプレートの調整用） |
 
-壊れた相互参照や存在しない画像があるときは、組版せずにエラーを出します。
-
-### 4. 確認する
-
-```bash
-reflow check work/manuscript     # 壊れた参照、存在しない画像、未解決の「要確認」を一覧にする
-```
-
-問題がなければ終了コード 0、何か残っていれば 1 を返します。
+壊れた相互参照や存在しない画像があるときは、組版せずにエラーを出します。実行中は、各段階（▶）とできたこと（✓）、進み具合のバーを出します。
 
 ---
 
 ## 作業フォルダの構成
 
 ```
-work/manuscript/
+~/Documents/Reflow/manuscript/
 ├── document.md        # 編集するのはこれだけ
 ├── meta.yaml          # 元のファイル、プロファイル、変換したときの各ツールのバージョン
 ├── report.md          # 変換レポート（失われた要素、要確認の一覧）
@@ -527,20 +556,20 @@ metadata_block: top                # クレジット、署名をまとめて冒�
 翻訳は、使うと決めたときだけ動かします。`reflow convert` と `reflow build` は翻訳しません。
 
 ```
-1. reflow convert paper.pdf -o work/paper         # PDF / docx → document.md
+1. reflow convert paper.pdf                       # PDF / docx → ~/Documents/Reflow/paper/document.md
 2. document.md を編集する
-3. reflow translate work/paper                    # （必要なときだけ）document.ja.md を作る
+3. reflow translate paper                         # （必要なときだけ）document.ja.md を作る
 4. document.ja.md を編集する（必要なら）
-5. reflow build work/paper --lang ja              # 訳文から組む（--lang を付けなければ原文から組む）
+5. reflow build paper                             # 訳文から組む（--original なら原文から）
 ```
 
 訳文の手直しは原文（document.md）には反映しません。
 
 ```bash
 pip install -e '.[translate]'                     # mlx-lm（初回だけ）
-reflow translate work/paper                       # 既定は 4bit のモデル
-reflow translate work/paper --model 8bit          # 質が高いが重い
-reflow translate work/paper --force               # 前の訳を使わず、すべて訳し直す
+reflow translate paper                            # 既定は 4bit のモデル
+reflow translate paper --model 8bit               # 質が高いが重い
+reflow translate paper --force                    # 前の訳を使わず、すべて訳し直す
 ```
 
 ### しくみ

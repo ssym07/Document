@@ -29,3 +29,11 @@ def fixtures(tmp_path_factory) -> dict[str, Path]:
     make_fixtures.make_styled(d / "styled.docx")
     make_fixtures.make_plain(d / "plain.docx")
     return {"styled": d / "styled.docx", "plain": d / "plain.docx"}
+
+
+@pytest.fixture(autouse=True)
+def reflow_home(tmp_path_factory, monkeypatch):
+    """作業フォルダの置き場所（~/Documents/Reflow）を、テストでは一時フォルダにする。"""
+    home = tmp_path_factory.mktemp("reflow-home")
+    monkeypatch.setenv("REFLOW_HOME", str(home))
+    return home

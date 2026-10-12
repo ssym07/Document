@@ -219,7 +219,7 @@ def test_checkpoints_are_printed(fixtures, tmp_path, capsys):
     assert err.count("✓") == 5
     assert cli.main(["build", str(work), "-o", str(tmp_path / "out.pdf")]) == 0
     err = capsys.readouterr().err
-    assert "▶ document.md を確かめる" in err and "▶ PDF を組む（Typst）" in err
+    assert "▶ 原文（document.md）を確かめる" in err and "▶ PDF を組む（Typst）" in err
     assert err.count("✓") == 3
 
 
