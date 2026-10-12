@@ -202,7 +202,7 @@ def parser() -> argparse.ArgumentParser:
     o.add_argument("--force", action="store_true", help="取り込み済みでも取り込み直す")
     o.set_defaults(func=cmd_open)
 
-    m = sub.add_parser("menu", help="作業フォルダの操作を番号で選ぶ（中身を見る、訳す、PDF を組む）")
+    m = sub.add_parser("menu", help="作業フォルダの操作を短いコマンドで選ぶ（cat、translate、do …）")
     m.add_argument("workdir", nargs="?", help="作業フォルダの名前かパス（省略：いまいるフォルダ）")
     m.set_defaults(func=cmd_menu)
 

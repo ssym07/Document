@@ -77,10 +77,11 @@ def test_vscode_tasks(tmp_path):
 def test_menu_items(tmp_path):
     (tmp_path / "document.md").write_text("# A\n", encoding="utf-8")
     keys = [k for k, _, _ in menu.items(tmp_path)]
-    assert "2" not in keys  # 訳文がなければ「訳文を見る」は出さない
+    assert "catja" not in keys  # 訳文がなければ「訳文を見る」は出さない
     (tmp_path / "document.ja.md").write_text("# あ\n", encoding="utf-8")
     labels = {k: label for k, label, _ in menu.items(tmp_path)}
-    assert "訳文" in labels["2"] and "訳す" in labels["3"] and "PDF を組む" in labels["4"]
+    assert list(labels) == ["cat", "catja", "translate", "do", "doen", "open", "info", "vs", "r", "q"]
+    assert "訳文" in labels["catja"] and "訳す" in labels["translate"] and "原文から" in labels["doen"]
 
 
 @pytest.mark.skipif(not shutil.which("osacompile"), reason="macOS でだけ作れる")

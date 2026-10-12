@@ -1,4 +1,5 @@
-"""reflow menu：作業フォルダの操作を、番号で選ぶメニュー（ターミナルで中身を確認して訳すとき）。"""
+"""reflow menu：作業フォルダの操作を、短いコマンド（cat、translate、do …）で選ぶメニュー
+（ターミナルで中身を確認して訳すとき）。"""
 
 from __future__ import annotations
 
@@ -42,20 +43,20 @@ def items(workdir: Path) -> list[tuple[str, str, Callable[[], object]]]:
     def open_pdf() -> object:
         pdfs = sorted(workdir.glob("*.pdf"), key=lambda p: p.stat().st_mtime, reverse=True)
         if not pdfs:
-            print("まだ PDF がありません。先に「PDF を組む」を選んでください。")
+            print("まだ PDF がありません。先に do（PDF を組む）を実行してください。")
             return None
         return subprocess.run(["open", str(pdfs[0])])
 
-    out = [("1", "原文を見る（document.md）", view("document.md"))]
+    out = [("cat", "原文を見る（document.md）", view("document.md"))]
     if (workdir / "document.ja.md").is_file():
-        out.append(("2", "訳文を見る（document.ja.md）", view("document.ja.md")))
+        out.append(("catja", "訳文を見る（document.ja.md）", view("document.ja.md")))
     out += [
-        ("3", "訳す（英語 → 日本語。PLaMo）", run("translate", str(workdir))),
-        ("4", "PDF を組む（訳文があれば訳文から）", run("build", str(workdir))),
-        ("5", "原文から PDF を組む", run("build", str(workdir), "--original")),
-        ("6", "いちばん新しい PDF を開く", open_pdf),
-        ("7", "要確認の一覧を見る", run("check", str(workdir))),
-        ("v", "VS Code で開く", lambda: open_vscode(workdir, workdir / "document.md")),
+        ("translate", "訳す（英語 → 日本語。PLaMo）", run("translate", str(workdir))),
+        ("do", "PDF を組む（訳文があれば訳文から）", run("build", str(workdir))),
+        ("doen", "原文から PDF を組む", run("build", str(workdir), "--original")),
+        ("open", "いちばん新しい PDF を開く", open_pdf),
+        ("info", "要確認の一覧を見る", run("check", str(workdir))),
+        ("vs", "VS Code で開く", lambda: open_vscode(workdir, workdir / "document.md")),
         ("r", "取り込み直す（document.md を上書きする）", lambda: _reimport(workdir)),
         ("q", "終わる", lambda: None),
     ]
@@ -86,8 +87,9 @@ def main(workdir: Path) -> int:
         print(f"Reflow — {workdir.name}（{_status(workdir)}）")
         print("-" * width)
         menu = items(workdir)
+        width_key = max(len(k) for k, _, _ in menu)
         for key, label, _ in menu:
-            print(f"  {key}. {label}")
+            print(f"  {key.ljust(width_key)}  {label}")
         try:
             choice = input("> ").strip().lower()
         except (EOFError, KeyboardInterrupt):
@@ -97,6 +99,6 @@ def main(workdir: Path) -> int:
             return 0
         action = next((fn for key, _, fn in menu if key == choice), None)
         if action is None:
-            print("番号を選んでください。")
+            print("上の一覧のコマンドを入力してください（例：translate、do、q）。")
             continue
         action()

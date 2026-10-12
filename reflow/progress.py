@@ -97,7 +97,7 @@ class Progress:
         if not (self.enabled and self._tty):
             return
         width = min(shutil.get_terminal_size((BAR_MAX, 20)).columns, BAR_MAX)
-        lines = ([_fit(f"      {self._note}", width - 1)] if self._note else []) + render_bar(self.fraction(), width)
+        lines = ([_fit(self._note, width - 1)] if self._note else []) + render_bar(self.fraction(), width)
         self.out.write("\n".join(lines) + "\n")
         self._live_lines = len(lines)
         self.out.flush()
