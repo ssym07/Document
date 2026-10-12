@@ -17,7 +17,7 @@ PDFやdocxで届いた原稿を構造化したMarkdownに変換し、編集し�
 | マニュアル | 深い見出しの階層、番号付きの手順、注意や警告の囲み、スクリーンショット、目次 | Typst → PDF |
 | 雑誌の原稿 | 組版済みの誌面PDFが中心。多段組み、写真の回り込み、コラム、リード文、キャプション、ルビ | Typst → PDF |
 
-入力の形式は **docx と PDF の両方**に対応します。
+入力の形式は **docx、PDF、txt** に対応します（txt は空行で段落を区切り、見出しは推定しません。文字コードは UTF-8 / UTF-16 / Shift_JIS / EUC-JP を自動で判定）。
 
 ---
 
@@ -107,7 +107,7 @@ pip install -e '.[pdf]'   # PDFを取り込まないなら pip install -e . だ�
 reflow install-app        # 最初に1回だけ。/Applications/Reflow.app を作る
 ```
 
-Finder で PDF / docx を右クリック →「このアプリケーションで開く」→「Reflow」を選ぶと、取り込んだあと、毎回次のどちらかで開けます（Dock に置いた Reflow.app にファイルをドラッグしても同じ）。
+Finder で PDF / docx / txt を右クリック →「このアプリケーションで開く」→「Reflow」を選ぶと、取り込んだあと、毎回次のどちらかで開けます（Dock に置いた Reflow.app にファイルをドラッグしても同じ）。
 
 - **VS Code で編集**（ちゃんと直すとき）：作業フォルダと document.md が開く。⌘⇧B で PDF を組む。「タスクの実行」から「訳す」「原文から PDF を組む」も選べる
 - **ターミナルで確認**（中身を見て訳したいとき）：WezTerm が作業フォルダで開き、短いコマンド（cat、translate、do …）で選ぶメニューが出る。訳文ができると catja（訳文を見る）も出る

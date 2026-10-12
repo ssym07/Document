@@ -197,7 +197,7 @@ def parser() -> argparse.ArgumentParser:
     p.add_argument("--version", action="version", version=f"reflow {__version__}")
     sub = p.add_subparsers(dest="command", required=True)
 
-    c = sub.add_parser("convert", help="docx / PDF を作業フォルダ（document.md）に変換する")
+    c = sub.add_parser("convert", help="docx / PDF / txt を作業フォルダ（document.md）に変換する")
     c.add_argument("input", help="入力ファイル（.docx / .pdf）")
     c.add_argument("--profile", help="paper / manual / magazine、または YAML のパス（既定: manual。config.yaml の profile で変えられる）")
     c.add_argument("-o", "--output", help="作業フォルダ（既定: ~/Documents/Reflow/<ファイル名>）")

@@ -11,7 +11,7 @@ from pathlib import Path
 import yaml
 
 from . import __version__, ast, pandoc, report
-from .adapters import docx, pdf
+from .adapters import docx, pdf, txt
 from .normalize import blocks, figures, headings, media, review, styles
 from .profile import TRACK_CHANGES, Profile
 from .progress import QUIET, Progress
@@ -32,8 +32,8 @@ def convert(source: Path, out: Path, profile: Profile, *, track_changes: str | N
         if not source.is_file():
             raise ConvertError(f"{source} がありません")
         suffix = source.suffix.lower()
-        if suffix not in (".docx", ".pdf"):
-            raise ConvertError(f"対応していない形式です: {suffix}（docx と PDF だけ）")
+        if suffix not in (".docx", ".pdf", ".txt"):
+            raise ConvertError(f"対応していない形式です: {suffix}（docx、PDF、txt だけ）")
         if (out / "document.md").exists() and not force:
             raise ConvertError(f"{out}/document.md はすでにあります。編集を上書きしてよければ --force を付けてください。")
         tc = TRACK_CHANGES[track_changes or profile.get("input.docx.track_changes")]
@@ -52,6 +52,15 @@ def convert(source: Path, out: Path, profile: Profile, *, track_changes: str | N
                 style_stats = styles.StyleStats()
                 infer = profile.get("input.pdf.infer_headings", True)
                 step.done(f"{pdf_stats.pages} ページ、段落 {len(info.paragraphs)}、図・表 {len(info.pictures)}")
+        elif suffix == ".txt":
+            with progress.step("txt を読み取る（段落は空行で区切る）") as step:
+                try:
+                    doc, info, encoding = txt.read(source)
+                except txt.TxtError as e:
+                    raise ConvertError(str(e)) from e
+                style_stats = styles.StyleStats()
+                infer = False  # 文字の大きさなどの手がかりがないので、見出しは推定しない
+                step.done(f"段落 {len(info.paragraphs)}（文字コード {encoding}）")
         else:
             with progress.step("docx を読み取る（Pandoc）") as step:
                 info = docx.inspect(source)

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import plistlib
 import shlex
 import shutil
 import subprocess
@@ -102,7 +103,7 @@ def open_wezterm(workdir: Path) -> None:
 
 APPLESCRIPT = r'''
 on run
-	set theFiles to choose file with prompt "Reflow で開くファイル（PDF / docx）" of type {"pdf", "docx", "com.adobe.pdf", "org.openxmlformats.wordprocessingml.document"} with multiple selections allowed
+	set theFiles to choose file with prompt "Reflow で開くファイル（PDF / docx / txt）" of type {"pdf", "docx", "txt", "com.adobe.pdf", "org.openxmlformats.wordprocessingml.document", "public.plain-text"} with multiple selections allowed
 	open theFiles
 end run
 
@@ -155,6 +156,34 @@ def install_app(dest: Path | None = None) -> Path:
     proc = subprocess.run(["osacompile", "-o", str(dest), "-e", script], capture_output=True, text=True)
     if proc.returncode != 0:
         raise LaunchError(f"Reflow.app を作れませんでした: {proc.stderr.strip()}")
+    _declare_documents(dest)
     if Path(LSREGISTER).exists():  # Finder の「このアプリケーションで開く」にすぐ出るように登録する
         subprocess.run([LSREGISTER, "-f", str(dest)], capture_output=True)
     return dest
+
+
+BUNDLE_ID = "local.reflow.app"
+DOCUMENT_TYPES = [  # 「このアプリケーションで開く」の一覧に出す種類（既定のアプリにはしない）
+    {"CFBundleTypeName": "PDF", "CFBundleTypeRole": "Viewer", "LSHandlerRank": "Alternate",
+     "LSItemContentTypes": ["com.adobe.pdf"]},
+    {"CFBundleTypeName": "Word 文書", "CFBundleTypeRole": "Viewer", "LSHandlerRank": "Alternate",
+     "LSItemContentTypes": ["org.openxmlformats.wordprocessingml.document"]},
+    # txt は拡張子で宣言する（種類 public.plain-text にすると、md や py などにも出てしまう）
+    {"CFBundleTypeName": "テキスト", "CFBundleTypeRole": "Viewer", "LSHandlerRank": "Alternate",
+     "CFBundleTypeExtensions": ["txt"]},
+]
+
+
+def _declare_documents(app: Path) -> None:
+    """osacompile が作る Info.plist は「どのファイルでも（*）」の古い宣言で、識別子もない。
+    これでは Finder の「このアプリケーションで開く」の一覧に出ず、「その他…」からしか選べないので、
+    PDF、docx、txt を種類（UTI）で宣言し、識別子を付けて、署名し直す。"""
+    info = app / "Contents" / "Info.plist"
+    with info.open("rb") as f:
+        plist = plistlib.load(f)
+    plist["CFBundleIdentifier"] = BUNDLE_ID
+    plist["CFBundleDocumentTypes"] = DOCUMENT_TYPES
+    with info.open("wb") as f:
+        plistlib.dump(plist, f)
+    if shutil.which("codesign"):  # Info.plist を変えると署名が合わなくなるので、その場で署名し直す
+        subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app)], capture_output=True)
