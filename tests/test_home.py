@@ -64,6 +64,22 @@ def test_convert_build_by_name(fixtures, reflow_home, monkeypatch, capsys):
     assert cli.main(["build", "styled", "--original"]) == 0
 
 
+@needs_pandoc
+@needs_typst
+def test_viewer_folder_gets_copies(fixtures, reflow_home, pdfviewer):
+    # 見る用のフォルダに、元のファイル、原文と訳文の md、組んだ PDF を名前＋種類でコピーする
+    assert cli.main(["convert", str(fixtures["styled"])]) == 0
+    view = pdfviewer / "styled"
+    assert sorted(p.name for p in view.iterdir()) == ["styled.docx", "styled.md"]
+    work = reflow_home / "styled"
+    shutil.copy(work / "document.md", work / "document.ja.md")
+    assert cli.main(["build", "styled"]) == 0
+    assert sorted(p.name for p in view.iterdir()) == ["styled.docx", "styled.ja.md", "styled.ja.pdf", "styled.md"]
+    assert cli.main(["build", "styled", "--original"]) == 0
+    assert (view / "styled.en.pdf").is_file()
+    assert (view / "styled.md").read_text(encoding="utf-8") == (work / "document.md").read_text(encoding="utf-8")
+
+
 def test_open_uses_chosen_editor(fixtures, reflow_home, monkeypatch):
     opened = []
     monkeypatch.setattr(cli, "open_vscode", lambda w, f=None: opened.append(("vscode", w)))

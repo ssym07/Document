@@ -12,7 +12,7 @@ from pathlib import Path
 
 from . import __version__
 from .check import CheckResult, check
-from . import home
+from . import home, viewer
 from .convert import ConvertError, convert
 from .launch import LaunchError, install_app, open_vscode, open_wezterm
 from .pandoc import ToolError
@@ -53,7 +53,15 @@ def _import(source: Path, output: str | None, profile_name: str | None, *, force
     stats = convert(source, out, profile, track_changes=track_changes, force=force or existing,
                     progress=Progress(5))
     print(f"{out}/ を作りました（画像 {stats['images']} 枚、要確認 {stats['reviews']} か所）")
+    _sync_viewer(out)
     return out, True
+
+
+def _sync_viewer(workdir: Path) -> None:
+    """見る用のフォルダ（~/Documents/PDFviewer/<名前>/）にコピーする。"""
+    dest = viewer.sync(workdir)
+    if dest:
+        print(f"  見る用のフォルダにコピーしました：{dest}/")
 
 
 def cmd_convert(args: argparse.Namespace) -> int:
@@ -126,6 +134,7 @@ def cmd_build(args: argparse.Namespace) -> int:
         for w in warnings:
             print(f"警告: {w}", file=sys.stderr)
     print(f"{out} を作りました（プロファイル: {profile.name}）")
+    _sync_viewer(workdir)
     if result.reviews:
         print(f"  要確認が {len(result.reviews)} か所残っています（`reflow check {workdir}` で一覧）")
     return 0
@@ -170,6 +179,7 @@ def cmd_translate(args: argparse.Namespace) -> int:
               "差分を確かめて取り込んでください。")
     if stats.failed or stats.outdated or stats.glossary or stats.checks:
         print(f"  確認が必要な箇所があります（{workdir / 'translations' / 'ja-report.md'}）")
+    _sync_viewer(workdir)
     print(f"  組むときは `reflow build {workdir.name}`（訳文から組む）")
     return 0
 

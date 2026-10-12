@@ -37,3 +37,11 @@ def reflow_home(tmp_path_factory, monkeypatch):
     home = tmp_path_factory.mktemp("reflow-home")
     monkeypatch.setenv("REFLOW_HOME", str(home))
     return home
+
+
+@pytest.fixture(autouse=True)
+def pdfviewer(tmp_path_factory, monkeypatch):
+    """見る用のフォルダ（~/Documents/PDFviewer）も、テストでは一時フォルダにする。"""
+    d = tmp_path_factory.mktemp("pdfviewer")
+    monkeypatch.setenv("REFLOW_PDFVIEWER", str(d))
+    return d

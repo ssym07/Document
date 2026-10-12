@@ -132,6 +132,18 @@ Reflow — biwako（要確認 22 か所・訳文なし）
 作業フォルダは `~/Documents/Reflow/<名前>/` に作ります。名前は元のファイル名から拡張子を除いたもので、空白や括弧は `_` にします（`PBL演習 徳留先生 レポート.docx` → `PBL演習_徳留先生_レポート`）。
 同じ名前の別のファイルを取り込んだときは `-2`、`-3` … を付けます。作業フォルダは、あとから好きな名前に変えてもかまいません。
 
+見るときに要るものだけは、`~/Documents/PDFviewer/<名前>/` にもコピーします（取り込み、翻訳、組版のたびに上書き）。見る用なので、ここで直しても作業フォルダには戻りません。
+
+```
+english_01.pdf      元のファイル（docx なら english_01.docx）
+english_01.md       原文（document.md）
+english_01.ja.md    訳文（document.ja.md）
+english_01.ja.pdf   訳文から組んだ PDF
+english_01.en.pdf   原文から組んだ PDF（原文から組んだときだけ）
+```
+
+置き場所は `~/.config/reflow/config.yaml` の `pdfviewer`、または環境変数 `REFLOW_PDFVIEWER` で変えられます。
+
 置き場所と、取り込むときの既定のプロファイルは、`~/.config/reflow/config.yaml` で変えられます（環境変数 `REFLOW_HOME` でも置き場所を変えられます）。
 
 ```yaml
