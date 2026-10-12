@@ -14,7 +14,7 @@ import re
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 from .. import ast
 from ..ast import Element
@@ -1277,7 +1277,8 @@ def _wraps(pic: Picture_, regions: list[Region], body: float) -> bool:
     return False
 
 
-def read(path: Path, media_dir: Path) -> tuple[dict, DocxInfo, PdfStats]:
+def read(path: Path, media_dir: Path, progress: Callable[[str, float], None] | None = None) -> tuple[dict, DocxInfo, PdfStats]:
+    note = progress or (lambda text, fraction: None)  # 途中の様子と、読み取りの進み具合（0〜1）
     pymupdf, doc = _open(path)
     stats = PdfStats(pages=doc.page_count)
     if doc.needs_pass:
@@ -1293,6 +1294,7 @@ def read(path: Path, media_dir: Path) -> tuple[dict, DocxInfo, PdfStats]:
     pages: list[list[Line]] = []
     heights = []
     for pno, page in enumerate(doc):
+        note(f"文字を読み取り中（ページ {pno + 1}）", 0.3 * pno / doc.page_count)
         pages.append(_lines(page, pno, pymupdf))
         heights.append(page.rect.height)
     pages = _remove_running(pages, heights, stats)  # Layout が見落とす柱（「Page 3 of 9」など）も除く
@@ -1308,6 +1310,7 @@ def read(path: Path, media_dir: Path) -> tuple[dict, DocxInfo, PdfStats]:
     next_id = 0
     panel_info: dict[int, Panel] = {}
     for pno, page in enumerate(doc):
+        note(f"領域・図・読み順を判定中（ページ {pno + 1}）", 0.3 + 0.6 * pno / doc.page_count)
         lines = pages[pno]
         panels = _panels(pymupdf, page, lines, body_all)
         for pn in panels:
@@ -1382,6 +1385,7 @@ def read(path: Path, media_dir: Path) -> tuple[dict, DocxInfo, PdfStats]:
     if not any(u.kind == "line" for u in units):
         raise PdfError("文字を取り出せませんでした。スキャンしたPDFのOCRにはまだ対応していません。")
 
+    note("段落・見出し・キャプションを組み立て中", 0.9)
     pitch, line_gap = _body_pitch(units)
     items = _paragraphs(units, wrapping, line_gap)
     items = _join_breaks(items)

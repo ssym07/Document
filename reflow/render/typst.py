@@ -60,9 +60,8 @@ def to_typst(workdir: Path, profile: Profile, *, show_review: bool = False, sour
     ], cwd=workdir)
 
 
-def build(workdir: Path, out: Path, profile: Profile, *, show_review: bool = False, keep_typ: bool = False,
-          source: str = "document.md") -> Path | None:
-    typ_source = to_typst(workdir, profile, show_review=show_review, source=source)
+def compile(workdir: Path, typ_source: str, out: Path, *, keep_typ: bool = False) -> Path | None:
+    """Typst のソースを PDF にする。"""
     # 画像の相対パスが document.md と同じになるように、作業フォルダの中に置いてコンパイルする
     typ = workdir / ("document.typ" if keep_typ else ".reflow-build.typ")
     typ.write_text(typ_source, encoding="utf-8")
@@ -72,3 +71,9 @@ def build(workdir: Path, out: Path, profile: Profile, *, show_review: bool = Fal
         if not keep_typ:
             typ.unlink(missing_ok=True)
     return typ if keep_typ else None
+
+
+def build(workdir: Path, out: Path, profile: Profile, *, show_review: bool = False, keep_typ: bool = False,
+          source: str = "document.md") -> Path | None:
+    typ_source = to_typst(workdir, profile, show_review=show_review, source=source)
+    return compile(workdir, typ_source, out, keep_typ=keep_typ)

@@ -23,3 +23,5 @@ include = ["reflow*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+# PyMuPDF（SWIG）が Python 3.14 で出す非推奨の警告。動作には影響しない
+filterwarnings = ["ignore:builtin type .* has no __module__ attribute:DeprecationWarning"]

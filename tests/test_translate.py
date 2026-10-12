@@ -177,3 +177,17 @@ def test_failed_paragraph_is_retranslated_next_time(work):
     stats = translate(work, lambda: FakeEngine())
     assert not stats.failed and not stats.outdated and stats.kept_edits == 0
     assert "translation-failed" not in ja(work)
+
+
+def test_translate_checkpoints(work, capsys):
+    from reflow.progress import Progress
+
+    translate(work, lambda: FakeEngine(), progress=Progress(4))
+    err = capsys.readouterr().err
+    assert "▶ 原文を読み" in err and "▶ PLaMo 翻訳のモデルを読み込む" in err
+    assert "▶ 訳す" in err and "▶ 訳文を元に戻して書き出す" in err
+    assert err.count("✓") == 4
+    # 訳すものがなくても、段階はそろえる（モデルの読み込みと翻訳は「不要」）
+    translate(work, lambda: FakeEngine(), progress=Progress(4))
+    err = capsys.readouterr().err
+    assert err.count("✓") == 4 and "不要" in err

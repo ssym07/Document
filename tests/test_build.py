@@ -205,3 +205,55 @@ def test_box_is_framed_with_background(sample):
     typ = to_typst(sample, load("paper"))
     assert '#panel(border: true, fill: rgb("#dfecf2"))[' in typ
     assert "#panel(border: true, fill: none)[" in typ
+
+
+@needs_typst
+def test_checkpoints_are_printed(fixtures, tmp_path, capsys):
+    # 実行中のチェックポイント（[n/m] と、できたこと ✓）を標準エラー出力に出す
+    work = tmp_path / "w"
+    assert cli.main(["convert", str(fixtures["styled"]), "-o", str(work)]) == 0
+    err = capsys.readouterr().err
+    for label in ("▶ 入力ファイルを確かめる", "▶ docx を読み取る", "▶ 構造を整える",
+                  "▶ 画像を保存する", "▶ 書き出す"):
+        assert label in err
+    assert err.count("✓") == 5
+    assert cli.main(["build", str(work), "-o", str(tmp_path / "out.pdf")]) == 0
+    err = capsys.readouterr().err
+    assert "▶ document.md を確かめる" in err and "▶ PDF を組む（Typst）" in err
+    assert err.count("✓") == 3
+
+
+def test_checkpoint_shows_failure(tmp_path, capsys):
+    # 止まったときは、どの段階で止まったかを出す
+    assert cli.main(["convert", str(tmp_path / "none.docx"), "-o", str(tmp_path / "w")]) == 1
+    err = capsys.readouterr().err
+    assert "✗ ここで止まりました（入力ファイルを確かめる）" in err
+
+
+def test_progress_bar():
+    # 進み具合のバー：罫線、左から溜まる # と右端の割合、罫線
+    import io
+
+    from reflow.progress import Progress, render_bar
+
+    top, bar, bottom = render_bar(0.25, 60)
+    assert top == bottom == "-" * 60
+    assert bar.endswith(" 25%") and len(bar) == 60
+    assert bar.startswith("#" * 14) and bar[14] == " "
+    assert render_bar(1.0, 60)[1].endswith("100%")
+    from reflow.progress import _fit
+
+    assert _fit("あいうえお", 6) == "あい…"  # 全角は2文字分の幅で数える
+
+    class Tty(io.StringIO):
+        def isatty(self):
+            return True
+
+    out = Tty()
+    p = Progress(4, out=out)
+    with p.step("一つめ"):
+        pass
+    step = p.begin("二つめ")
+    step.note("半分まで", 0.5)
+    assert p.fraction() == 0.375  # （終わった段階 1 + 実行中の段階の進み具合 0.5）÷ 4
+    assert "38%" in out.getvalue()

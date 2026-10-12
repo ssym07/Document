@@ -25,6 +25,7 @@ import yaml
 from .. import ast, pandoc
 from ..ast import Element
 from ..workdir import document
+from ..progress import QUIET, Progress
 from .engine import Engine, TranslateError
 
 OUTPUT = "document.ja.md"
@@ -284,7 +285,7 @@ def _units_markdown(doc: dict) -> list[str]:
 
 
 def translate(workdir: Path, engine_factory: Callable[[], Engine], *, force: bool = False,
-              progress: Callable[[int, int], None] | None = None) -> TranslateStats:
+              progress: Progress = QUIET) -> TranslateStats:
     src_path = document(workdir)
     out_path = workdir / OUTPUT
     cache_path, state_path = workdir / CACHE, workdir / STATE
@@ -292,6 +293,7 @@ def translate(workdir: Path, engine_factory: Callable[[], Engine], *, force: boo
     state = _load_yaml(state_path)
     stats = TranslateStats()
 
+    step = progress.begin("原文を読み、訳す単位を集める（段落、見出し、キャプション…）")
     doc = pandoc.read_json(["-f", pandoc.MD_READ], input=src_path.read_text(encoding="utf-8"))
     units = collect(doc["blocks"])
     title = doc.get("meta", {}).get("title")
@@ -345,17 +347,32 @@ def translate(workdir: Path, engine_factory: Callable[[], Engine], *, force: boo
     # 訳す
     todo = [i for i, u in enumerate(units) if not u.skip and i not in keep and u.key not in cache]
     stats.cached = sum(1 for i, u in enumerate(units) if not u.skip and i not in keep and u.key in cache)
+    step.done(f"{len(units)} 単位：今回訳す {len(todo)}、前の訳を使う {stats.cached}、"
+              f"手で直した訳を残す {len(keep)}、訳さない {stats.skipped}")
+    progress.finish(step)
     engine: Engine | None = None
     try:
-        for n, i in enumerate(todo, 1):
-            if engine is None:
-                engine = engine_factory()
-            if progress:
-                progress(n, len(todo))
-            u = units[i]
-            ja = "".join(engine.translate(chunk) for chunk in _chunks(u.source))
-            cache[u.key] = {"source": u.source, "ja": ja, "engine": engine.name}
-            stats.translated += 1
+        if not todo:  # 訳すものがなければ、モデルを読み込まない（番号をそろえるため、段階は表示する）
+            for label in ("PLaMo 翻訳のモデルを読み込む", "訳す（0 単位）"):
+                step = progress.begin(label)
+                step.done("不要（すべて前の訳を使う）")
+                progress.finish(step)
+        else:
+            step = progress.begin("PLaMo 翻訳のモデルを読み込む")
+            engine = engine_factory()
+            if hasattr(engine, "load"):
+                engine.load()
+            step.done(engine.name)
+            progress.finish(step)
+            step = progress.begin(f"訳す（{len(todo)} 単位）")
+            for n, i in enumerate(todo, 1):
+                u = units[i]
+                step.note(f"訳している段落：{ast.stringify(_inlines(u.block))[:40]}", (n - 1) / len(todo))
+                ja = "".join(engine.translate(chunk) for chunk in _chunks(u.source))
+                cache[u.key] = {"source": u.source, "ja": ja, "engine": engine.name}
+                stats.translated += 1
+            step.done(f"{stats.translated} 単位を訳した")
+            progress.finish(step)
     finally:
         if engine is not None:
             engine.close()
@@ -363,6 +380,7 @@ def translate(workdir: Path, engine_factory: Callable[[], Engine], *, force: boo
         cache_path.write_text(yaml.safe_dump(cache, allow_unicode=True, sort_keys=False, width=1000), encoding="utf-8")
 
     # 訳文を文書に入れる
+    step = progress.begin("訳文を元に戻して書き出す（数式、引用、図の参照）")
     texts: list[str] = []
     for i, u in enumerate(units):
         if i in keep:
@@ -421,6 +439,9 @@ def translate(workdir: Path, engine_factory: Callable[[], Engine], *, force: boo
 
     _check_glossary(workdir, units, cache, stats)
     _write_report(workdir / REPORT, stats)
+    step.done(f"{target}、訳せなかった {len(stats.failed)}、上付きが減った {len(stats.checks)}、"
+              f"原文が変わった手直し {len(stats.outdated)}")
+    progress.finish(step)
     return stats
 
 

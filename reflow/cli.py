@@ -11,6 +11,7 @@ from .check import CheckResult, check
 from .convert import ConvertError, convert
 from .pandoc import ToolError
 from .profile import ProfileError, load
+from .progress import Progress
 from .render import docx as render_docx
 from .render import typst as render_typst
 from .translate.engine import TranslateError
@@ -32,7 +33,7 @@ def cmd_convert(args: argparse.Namespace) -> int:
     source = Path(args.input)
     out = Path(args.output) if args.output else Path("work") / source.stem
     profile = load(args.profile)
-    stats = convert(source, out, profile, track_changes=args.track_changes, force=args.force)
+    stats = convert(source, out, profile, track_changes=args.track_changes, force=args.force, progress=Progress(5))
     print(f"{out}/ を作りました（画像 {stats['images']} 枚、要確認 {stats['reviews']} か所）")
     print(f"  まず {out / 'report.md'} を確認し、{out / 'document.md'} を編集してください。")
     return 0
@@ -46,19 +47,30 @@ def cmd_build(args: argparse.Namespace) -> int:
     suffix = f".{args.lang}" if args.lang else ""
     out = Path(args.output) if args.output else Path(f"{workdir.resolve().name}{suffix}.{args.to}")
 
-    result = check(workdir, source)
+    progress = Progress(3 if args.to == "pdf" else 2)
+    with progress.step(f"{source} を確かめる（相互参照、画像、要確認の印）") as step:
+        result = check(workdir, source)
+        step.done(f"エラー {len(result.errors)}、要確認 {len(result.reviews)}、警告 {len(result.warnings)}"
+                  f"（プロファイル {profile.name}）")
     if result.errors:
         _print_issues(CheckResult(errors=result.errors))
         print("組版できません。上のエラーを直してください。", file=sys.stderr)
         return 1
 
     if args.to == "pdf":
-        kept = render_typst.build(workdir, out, profile, show_review=args.show_review, keep_typ=args.keep_typ,
-                                  source=source)
+        with progress.step("Typst のソースを作る（Pandoc とフィルタ）") as step:
+            typ_source = render_typst.to_typst(workdir, profile, show_review=args.show_review, source=source)
+            step.done(f"{len(typ_source.splitlines())} 行")
+        with progress.step("PDF を組む（Typst）") as step:
+            kept = render_typst.compile(workdir, typ_source, out, keep_typ=args.keep_typ)
+            step.done(f"{out}（{out.stat().st_size / 1024:.0f} KB{_pages(out)}）")
         if kept:
             print(f"Typst のソース: {kept}")
     else:
-        for w in render_docx.build(workdir, out, profile, source=source):
+        with progress.step("docx を作る（Pandoc）") as step:
+            warnings = render_docx.build(workdir, out, profile, source=source)
+            step.done(f"{out}（{out.stat().st_size / 1024:.0f} KB）")
+        for w in warnings:
             print(f"警告: {w}", file=sys.stderr)
     print(f"{out} を作りました（プロファイル: {profile.name}）")
     if result.reviews:
@@ -66,8 +78,22 @@ def cmd_build(args: argparse.Namespace) -> int:
     return 0
 
 
+def _pages(pdf: Path) -> str:
+    """PDF のページ数（PyMuPDF があるときだけ）。"""
+    try:
+        import pymupdf
+
+        with pymupdf.open(pdf) as d:
+            return f"、{d.page_count} ページ"
+    except Exception:
+        return ""
+
+
 def cmd_check(args: argparse.Namespace) -> int:
-    result = check(Path(args.workdir))
+    progress = Progress(1)
+    with progress.step("document.md を確かめる（相互参照、画像、要確認の印）") as step:
+        result = check(Path(args.workdir))
+        step.done(f"エラー {len(result.errors)}、要確認 {len(result.reviews)}、警告 {len(result.warnings)}")
     if not (result.errors or result.reviews or result.warnings):
         print("問題はありません。")
         return 0
@@ -82,12 +108,7 @@ def cmd_translate(args: argparse.Namespace) -> int:
     document(workdir)
     precision = args.model or workdir_profile(workdir).get("translate.precision") or "4bit"
 
-    def progress(n: int, total: int) -> None:
-        print(f"\r訳しています {n}/{total}", end="", file=sys.stderr, flush=True)
-
-    stats = translate(workdir, lambda: PlamoEngine(precision), force=args.force, progress=progress)
-    if stats.translated:
-        print(file=sys.stderr)
+    stats = translate(workdir, lambda: PlamoEngine(precision), force=args.force, progress=Progress(4))
     out = stats.new_file or workdir / "document.ja.md"
     print(f"{out} を作りました（今回訳した {stats.translated}、前の訳を使った {stats.cached}、"
           f"手で直した訳を残した {stats.kept_edits}、訳さなかった {stats.skipped}）")

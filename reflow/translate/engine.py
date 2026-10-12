@@ -72,6 +72,10 @@ class PlamoEngine:
         self._tok = None
         self._hf_tok = None
 
+    def load(self) -> None:
+        """モデルを読み込む（translate を最初に呼んだときにも読み込む）。"""
+        self._load()
+
     def _load(self) -> None:
         if self._model is not None:
             return
