@@ -61,6 +61,7 @@ class TranslateStats:
     kept_edits: int = 0
     outdated: list[str] = field(default_factory=list)
     failed: list[str] = field(default_factory=list)
+    checks: list[str] = field(default_factory=list)  # 上付き（引用番号など）が訳文で減った段落
     glossary: list[tuple[str, str, str]] = field(default_factory=list)  # （用語、訳語、原文の一部）
     new_file: Path | None = None  # 手で直した訳文と構造が合わず、別のファイルに出したとき
 
@@ -131,8 +132,9 @@ def _mask(inlines: list[Element], protected: list[Element]) -> list[Element]:
     out: list[Element] = []
     for x in inlines:
         t = x["t"]
-        citation_sup = t == "Superscript" and re.fullmatch(r"[\d,\s–—−-]+", ast.stringify(x["c"]) or "x")
-        if t in PROTECT or citation_sup or (t == "Span" and ast.has_class(x, "ruby")):
+        # 上付き・下付き（引用番号、cm^−1^、^15^N、H~2~O）は記号にしない。PLaMo はそのまま残すか、
+        # cm⁻¹ のような自然な表記に直す。記号にすると、単位を繰り返したり消したりして戻せなくなる
+        if t in PROTECT or (t == "Span" and ast.has_class(x, "ruby")):
             protected.append(x)
             out.append({"t": "Str", "c": f"⟦{len(protected)}⟧"})
         elif t in ("Strong", "Emph", "Underline", "Strikeout", "Superscript", "Subscript", "SmallCaps"):
@@ -158,7 +160,8 @@ def _unmask(inlines: list[Element], protected: list[Element], used: list[int]) -
                     out.append({"t": "Str", "c": x["c"][pos:m.start()]})
                 n = int(m.group(1))
                 if 1 <= n <= len(protected):
-                    out.append(protected[n - 1])
+                    # 同じ記号が2回出てきたら（単位を繰り返した訳など）、写しを入れる
+                    out.append(protected[n - 1] if n not in used else _copy(protected[n - 1]))
                     used.append(n)
                 pos = m.end()
             if pos < len(x["c"]):
@@ -227,6 +230,26 @@ def _chunks(text: str) -> list[str]:
     return out
 
 
+def _count_sup(inlines: list[Element]) -> int:
+    """上付き（引用番号など）の数。Unicode の上付き文字（⁻¹）に直されたものは数えない。"""
+    return sum(1 for el in ast.iter_elements(inlines) if el["t"] == "Superscript"
+               and re.fullmatch(r"[\d,\s–—−-]+", ast.stringify(el["c"]) or "x")
+               and not re.fullmatch(r"[−-]\d", ast.stringify(el["c"])))
+
+
+NAME = re.compile(r"^(?:[A-Z][\w'’.-]*|[A-Z]\.|van|von|de|der|da|del|di|le|la)$")
+
+
+def _is_name_list(text: str) -> bool:
+    """著者の一覧（「Yuji Okuda, Risako Miyoshi, ... and Masashi Unno」）か。名前は訳さない。"""
+    text = re.sub(r"[\^~*†‡§¶\d\\]+", " ", text)
+    parts = [p.strip() for p in re.split(r",|;|\band\b|&", text) if p.strip()]
+    if len(parts) < 3:
+        return False
+    names = sum(1 for p in parts if 1 <= len(p.split()) <= 5 and all(NAME.match(w) for w in p.split()))
+    return names >= 0.8 * len(parts)
+
+
 def _copy(x: Element) -> Element:
     import copy
 
@@ -285,10 +308,12 @@ def translate(workdir: Path, engine_factory: Callable[[], Engine], *, force: boo
                 u.skip = "no-text"
             elif cjk > latin * 0.3:
                 u.skip = "japanese"
+            elif _is_name_list(ast.stringify(m)):
+                u.skip = "names"
     stats.units = len(units)
     stats.skipped = sum(1 for u in units if u.skip)
 
-    # 前に出した訳文を手で直した段落。PLaMo が出した訳（machine）と違えば、手で直したものとみなす
+    # 前に出した訳文を手で直した段落。Reflow が書き出した訳（machine）と違えば、手で直したものとみなす
     edited: dict[int, str] = {}  # 前回の並びでの番号 → 手で直した訳文の Markdown
     old_units = state.get("units", [])
     old_keys: list[str] = [x["key"] for x in old_units]
@@ -337,26 +362,6 @@ def translate(workdir: Path, engine_factory: Callable[[], Engine], *, force: boo
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         cache_path.write_text(yaml.safe_dump(cache, allow_unicode=True, sort_keys=False, width=1000), encoding="utf-8")
 
-    # PLaMo が出した訳文（記号を戻したもの）。手で直したかどうかを、次に訳すときに見分けるため
-    machine_src = [cache[u.key]["ja"] if (not u.skip and u.key in cache) else u.source for u in units]
-    machine_inl = _from_markdown(machine_src)
-    machine: list[str | None] = []
-    restore_ok: list[bool] = []
-    for u, inl in zip(units, machine_inl):
-        if u.skip:
-            machine.append(None)
-            restore_ok.append(True)
-            continue
-        if u.key not in cache:
-            machine.append(None)  # 訳していない（手で直した訳を残した段落）
-            restore_ok.append(True)
-            continue
-        used: list[int] = []
-        restored = _unmask(inl, [_copy(x) for x in u.protected], used)
-        ok = sorted(used) == list(range(1, len(u.protected) + 1))
-        restore_ok.append(ok)
-        machine.append(_to_markdown([restored])[0] if ok else None)
-
     # 訳文を文書に入れる
     texts: list[str] = []
     for i, u in enumerate(units):
@@ -379,13 +384,20 @@ def translate(workdir: Path, engine_factory: Callable[[], Engine], *, force: boo
             continue
         used: list[int] = []
         restored = _unmask(inl, u.protected, used)
-        if sorted(used) != list(range(1, len(u.protected) + 1)):
-            # 守った要素を戻せなかった（訳文で消えた・重なった）。原文のまま残す
+        if set(used) != set(range(1, len(u.protected) + 1)):
+            # 守った要素を戻せなかった（訳文で消えた）。原文のまま残し、次に訳すときは訳し直す
             _set_inlines(u.block, _review(_inlines(u.block), "translation-failed"))
             stats.failed.append(ast.stringify(_inlines(u.block))[:40])
+            cache.pop(u.key, None)
             continue
+        if _count_sup(restored) < _count_sup(_inlines(u.block)):
+            # 引用番号などの上付きが訳文で減った。訳文は使うが、確かめる印を付ける
+            stats.checks.append(ast.stringify(_inlines(u.block))[:40])
+            restored = _review(restored, "translation-check")
         _set_inlines(u.block, restored)
 
+    if stats.failed:  # 戻せなかった訳文をキャッシュから消したので、保存し直す
+        cache_path.write_text(yaml.safe_dump(cache, allow_unicode=True, sort_keys=False, width=1000), encoding="utf-8")
     if title and title.get("t") == "MetaInlines":
         title["c"] = units[0].block["c"]
     _sync_figure_alt(doc["blocks"])
@@ -399,8 +411,10 @@ def translate(workdir: Path, engine_factory: Callable[[], Engine], *, force: boo
         gen_md = _units_markdown(out_doc)
         if title and title.get("t") == "MetaInlines":
             gen_md = _to_markdown([out_doc["meta"]["title"]["c"]]) + gen_md
+        # Reflow が書き出した訳文（machine）を覚えておく。次に訳すとき、これと違えば手で直したものとみなす。
+        # 手で直した訳を残した段落は machine を持たない（次も手で直したものとして扱う）
         state = {"output_sha": _sha(out_path), "units": [
-            {"key": u.key, "machine": (md if u.skip else machine[i]) if machine[i] is not None or u.skip else None}
+            {"key": u.key, "machine": None if i in keep else md}
             for i, (u, md) in enumerate(zip(units, gen_md))
         ]}
         state_path.write_text(yaml.safe_dump(state, allow_unicode=True, sort_keys=False, width=1000), encoding="utf-8")
@@ -446,12 +460,15 @@ def _write_report(path: Path, stats: TranslateStats) -> None:
         f"| 今回訳した | {stats.translated} |",
         f"| 前に訳したものを使った | {stats.cached} |",
         f"| 手で直した訳文を残した | {stats.kept_edits} |",
-        f"| 訳さなかった（参考文献、日本語、英字なし） | {stats.skipped} |",
+        f"| 訳さなかった（参考文献、日本語、英字なし、著者の一覧） | {stats.skipped} |",
         f"| 訳せなかった（原文のまま。`translation-failed`） | {len(stats.failed)} |",
         f"| 原文が変わった、手で直した訳文（`translation-outdated`） | {len(stats.outdated)} |",
+        f"| 引用番号などの上付きが減った（訳文を使った。`translation-check`） | {len(stats.checks)} |",
     ]
     if stats.failed:
         lines += ["", "## 訳せなかった段落", ""] + [f"- {t}" for t in stats.failed]
+    if stats.checks:
+        lines += ["", "## 引用番号などの上付きが訳文で減った段落", ""] + [f"- {t}" for t in stats.checks]
     if stats.outdated:
         lines += ["", "## 原文が変わったので、訳を確かめる段落", ""] + [f"- {t}" for t in stats.outdated]
     if stats.glossary:

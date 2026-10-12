@@ -94,7 +94,7 @@ def cmd_translate(args: argparse.Namespace) -> int:
     if stats.new_file:
         print("  document.ja.md の段落を足したり消したりしていたので、上書きせずに別のファイルに出しました。"
               "差分を確かめて取り込んでください。")
-    if stats.failed or stats.outdated or stats.glossary:
+    if stats.failed or stats.outdated or stats.glossary or stats.checks:
         print(f"  確認が必要な箇所があります（{workdir / 'translations' / 'ja-report.md'}）")
     print(f"  組むときは `reflow build {workdir} --lang ja`")
     return 0
