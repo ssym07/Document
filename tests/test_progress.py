@@ -13,11 +13,10 @@ def test_text_cycle_short_text_ends_at_last_char():
     assert frames[:4] == ["", "a", "ab", "ab."]
 
 
-def test_bar_cycle_fills_then_pauses_for_one_second():
+def test_bar_cycle_fills_then_pauses():
     frames = list(bar_cycle(3))
     assert frames[:4] == [0, 1, 2, 3]
     assert frames[4:] == [3] * PAUSE
-    assert PAUSE == 10  # 0.1 秒のコマで 1 秒
 
 
 def test_render_bar_filled_override_keeps_percentage():

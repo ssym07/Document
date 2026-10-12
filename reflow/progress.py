@@ -44,12 +44,12 @@ def _width(text: str) -> int:
 
 
 DOTS = "...."
-PAUSE = 10  # 終わりに止まるコマ数（1コマ 0.1 秒で 1 秒）
+PAUSE = 5  # 終わりに止まるコマ数（1コマ 0.1 秒で 0.5 秒）
 
 
 def text_cycle(prefix: str, text: str, width: int) -> Iterator[str]:
     """訳している段落の表示の1回分（1コマずつ）。
-    0 文字から1文字ずつ書き足し、行の端（または段落の最後）まで来たら .... を1つずつ足し、1 秒止まる。"""
+    0 文字から1文字ずつ書き足し、行の端（または段落の最後）まで来たら .... を1つずつ足し、PAUSE コマ止まる。"""
     room = width - _width(prefix) - len(DOTS)
     shown, used = "", 0
     for ch in text:
@@ -67,7 +67,7 @@ def text_cycle(prefix: str, text: str, width: int) -> Iterator[str]:
 
 def bar_cycle(target: int) -> Iterator[int]:
     """訳している間のバーの # の数の1回分（1コマずつ）。
-    0 から target（いまの割合の位置）まで1つずつ増やし、着いたら 1 秒止まる。"""
+    0 から target（いまの割合の位置）まで1つずつ増やし、着いたら PAUSE コマ止まる。"""
     yield from range(target + 1)
     if target > 0:
         yield from [target] * PAUSE

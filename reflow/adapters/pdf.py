@@ -310,20 +310,30 @@ def _image_data(pymupdf, doc, page, xref: int, bbox) -> tuple[bytes, str]:
     if xref:
         try:
             img = doc.extract_image(xref)
-            if img and not img.get("smask") and img.get("ext") in ("png", "jpeg", "jpg", "jpx", "gif", "webp"):
+            plain = bool(img) and _plain_color(doc, xref, img)
+            if plain and not img.get("smask") and img.get("ext") in ("png", "jpeg", "jpg", "jpx", "gif", "webp"):
                 ext = {"jpx": "jp2"}.get(img["ext"], img["ext"])
                 if ext != "jp2":
                     return img["image"], ext
             pix = pymupdf.Pixmap(doc, xref)
             if img and img.get("smask"):
                 pix = pymupdf.Pixmap(pix, pymupdf.Pixmap(doc, img["smask"]))
-            if pix.colorspace and pix.colorspace.n > 3:
+            if pix.colorspace and (not plain or pix.colorspace.n > 3):
                 pix = pymupdf.Pixmap(pymupdf.csRGB, pix)
             return pix.tobytes("png"), "png"
         except Exception:  # 壊れた画像などは、ページから切り出す
             pass
     pix = page.get_pixmap(clip=pymupdf.Rect(*bbox), dpi=200)
     return pix.tobytes("png"), "png"
+
+
+def _plain_color(doc, xref: int, img: dict) -> bool:
+    """元のデータをそのまま画像ファイルにして、色が PDF での見た目と同じになるか。
+    Separation（インクの量。0 が白）、CMYK、Decode の指定などは、そのままだと色が反転したり変わったりする。"""
+    if "/Decode" in doc.xref_object(xref, compressed=True):
+        return False
+    cs = img.get("cs-name") or ""
+    return not any(name in cs for name in ("Separation", "DeviceN", "CMYK", "Lab"))
 
 
 # --- 柱とノンブル -----------------------------------------------------------------
