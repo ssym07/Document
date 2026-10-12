@@ -367,9 +367,9 @@ def translate(workdir: Path, engine_factory: Callable[[], Engine], *, force: boo
             step = progress.begin(f"訳す（{len(todo)} 単位）")
             for n, i in enumerate(todo, 1):
                 u = units[i]
-                # 端末の幅いっぱいまで出す（はみ出す分は表示のときに切り詰める）
-                step.note(f"訳している段落：{ast.stringify(_inlines(u.block))[:300]}", (n - 1) / len(todo))
-                ja = "".join(engine.translate(chunk) for chunk in _chunks(u.source))
+                # 訳している間、段落を0.1秒ごとに1文字ずつ書き足して出す（終わりに .... を付けて1秒止まる。バーの # も同じ）
+                with step.typing("訳している段落：", ast.stringify(_inlines(u.block)), (n - 1) / len(todo)):
+                    ja = "".join(engine.translate(chunk) for chunk in _chunks(u.source))
                 cache[u.key] = {"source": u.source, "ja": ja, "engine": engine.name}
                 stats.translated += 1
             step.done(f"{stats.translated} 単位を訳した")
