@@ -9,14 +9,21 @@
 - document.ja.md を手で直した段落は上書きしない。原文が変わっていたら、手で直した訳を残して
   要確認の印（translation-outdated）を付ける
 - glossary.yaml（英語 → 日本語の用語）があれば、訳文で用語がそろっているかをレポートに出す
+- 訳す前に所要時間の見込みを、訳している間は残り時間（秒）を、訳し終えたらかかった時間を出す。
+  見込みには前に訳したときの速さ（~/.cache/reflow/translate-speed.yaml、エンジンごと）を使う。
+  訳し始めて少したつと Mac が熱で遅くなるので、所要時間には全体の平均の速さを、残り時間には遅くなったあとの速さを使う
+- 単位ごとにかかった時間を translations/ja-timing.csv に残す（残り時間の見積もりを確かめるため。前回の分は上書き）
 """
 
 from __future__ import annotations
 
+import csv
 import difflib
 import hashlib
 import inspect
+import math
 import re
+import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable
@@ -26,17 +33,27 @@ import yaml
 from .. import ast, pandoc
 from ..ast import Element
 from ..workdir import document
-from ..progress import QUIET, Progress
+from ..progress import QUIET, Progress, duration
 from .engine import Engine, TranslateError
 
 OUTPUT = "document.ja.md"
 CACHE = Path("translations") / "ja.yaml"
 STATE = Path("translations") / "ja.state.yaml"
 REPORT = Path("translations") / "ja-report.md"
+TIMING = Path("translations") / "ja-timing.csv"
+TIMING_COLUMNS = ["番号", "経過秒", "原文文字", "訳文文字", "区切り", "秒", "最初のトークンまでの秒", "トークン",
+                  "トークン毎秒", "表示した残り秒", "実際の残り秒"]
 SEP = "<!-- reflow:sep -->"
 MARK = re.compile(r"⟦\s*(\d+)\s*⟧")
 REFERENCES = re.compile(r"^\W*(references?( and notes)?|bibliography|literature cited|works cited|参考文献|引用文献)\W*$", re.I)
 CJK = re.compile(r"[぀-ヿ㐀-鿿]")
+SPEED = Path.home() / ".cache" / "reflow" / "translate-speed.yaml"  # 原文1文字を訳すのにかかる秒数の実測（エンジンごと。全体の平均と遅くなったあと）
+SPEED_GUESS = {"plamo-2-translate-4bit": 0.03, "plamo-2-translate-8bit": 0.05}  # 実測がないときの見込み
+SPEED_MIN_CHARS = 300  # これより少なく訳したときは、速さを保存しない（単位ごとの決まった時間の分だけ、遅く出る）
+SLOW_AFTER = 100  # 訳し始めてこの秒数がたつと、Mac が熱で遅くなる（ファンのない MacBook Air で、速さが約半分になった）
+BLEND_CHARS = 2000  # 残り時間の速さ：今回の実測をこの文字数だけ訳すと、保存した速さと半分ずつ混ぜる（少ないうちは保存した速さに寄せる）
+WARMUP_UNITS = 2  # 残り時間は、この数の単位を訳し終え、
+WARMUP_SHARE = 0.05  # 原文のこの割合を訳すまでは「------」にする（始めは速さがぶれる）
 MAX_CHARS = 1500  # これより長い段落は、文の区切りで分けて訳す（モデルの上限 8,192 トークンに余裕を持たせる）
 
 # 訳さずに守るインライン要素
@@ -68,6 +85,7 @@ class TranslateStats:
     checks: list[str] = field(default_factory=list)  # 上付き（引用番号など）が訳文で減った段落
     glossary: list[tuple[str, str, str]] = field(default_factory=list)  # （用語、訳語、原文の一部）
     new_file: Path | None = None  # 手で直した訳文と構造が合わず、別のファイルに出したとき
+    seconds: float = 0.0  # 訳すのにかかった時間（モデルの読み込みを除く）
 
 
 # --- 単位の取り出し ------------------------------------------------------------------
@@ -285,6 +303,77 @@ def _load_yaml(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+def _speeds(data: dict, engine: str) -> dict:
+    v = data.get(engine)
+    if isinstance(v, (int, float)):  # 前の形（全体の平均だけ）
+        v = {"average": v}
+    return {k: float(x) for k, x in v.items() if isinstance(x, (int, float)) and x > 0} if isinstance(v, dict) else {}
+
+
+def _load_speed(engine: str) -> tuple[float | None, float | None]:
+    """原文1文字を訳すのにかかる秒数（全体の平均、遅くなったあと）。
+    平均は前に訳したときの実測、なければ見込み（知らないエンジンなら None）。遅くなったあとは実測だけ（なければ None）。"""
+    v = _speeds(_load_yaml(SPEED), engine)
+    return v.get("average") or SPEED_GUESS.get(engine), v.get("steady")
+
+
+def _save_speed(engine: str, average: float | None = None, steady: float | None = None) -> None:
+    """今回の速さを保存する。前の実測があれば、半分ずつ混ぜる（1回の速さのぶれを抑える）。"""
+    data = _load_yaml(SPEED)
+    old = _speeds(data, engine)
+    new = dict(old)
+    for k, v in (("average", average), ("steady", steady)):
+        if v is not None:
+            new[k] = round((old[k] + v) / 2 if k in old else v, 5)
+    data[engine] = new
+    try:
+        SPEED.parent.mkdir(parents=True, exist_ok=True)
+        SPEED.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    except OSError:
+        pass  # 保存できなくても、翻訳は続ける
+
+
+def _rest_speed(steady: float | None, slow_sec: float, slow_chars: int, elapsed: float, done: int) -> float | None:
+    """残りの文字を訳す速さ（原文1文字あたりの秒数）。
+    前の遅くなったあとの速さ（steady）があれば、今回の遅くなったあとの実測（slow_sec / slow_chars）を、
+    訳した文字数に応じて混ぜる（1単位だけで測ると、訳文の短い段落などで大きくぶれる）。
+    なければ、今回の遅くなったあとの実測 → ここまでの平均（elapsed / done）。"""
+    if steady:
+        if not slow_chars:
+            return steady
+        w = slow_chars / (slow_chars + BLEND_CHARS)
+        return (1 - w) * steady + w * slow_sec / slow_chars
+    if slow_chars >= SPEED_MIN_CHARS:
+        return slow_sec / slow_chars
+    return elapsed / done if done else None
+
+
+def _eta(done: int, total: int, finished: int, sec_per_char: float | None) -> float | None:
+    """残りの文字を訳す秒数。始めのうちは（速さがぶれるので）None。"""
+    if sec_per_char is None or finished < WARMUP_UNITS or done < max(total * WARMUP_SHARE, 1):
+        return None
+    return (total - done) * sec_per_char
+
+
+def _write_timing(path: Path, rows: list[dict], complete: bool) -> None:
+    """単位ごとにかかった時間の記録。最後まで訳したときは、実際の残り秒（最後の経過秒 − その単位の経過秒）も入れる。"""
+    end = rows[-1]["経過秒"] if complete else None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", encoding="utf-8", newline="") as f:
+        w = csv.DictWriter(f, fieldnames=TIMING_COLUMNS)
+        w.writeheader()
+        for r in rows:
+            w.writerow({**r, "実際の残り秒": round(end - r["経過秒"], 1) if end is not None else ""})
+
+
+def _minutes(sec: float) -> str:
+    """推定時間の表示（分に切り上げる）。8分、1時間35分、1分未満。"""
+    if sec < 60:
+        return "1分未満"
+    m = math.ceil(sec / 60)
+    return f"{m // 60}時間{m % 60}分" if m >= 60 else f"{m}分"
+
+
 def _sha(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -362,6 +451,7 @@ def translate(workdir: Path, engine_factory: Callable[[], Engine], *, force: boo
               f"手で直した訳を残す {len(keep)}、訳さない {stats.skipped}")
     progress.finish(step)
     engine: Engine | None = None
+    timing: list[dict] = []  # 単位ごとにかかった時間（ja-timing.csv）
     try:
         if not todo:  # 訳すものがなければ、モデルを読み込まない（番号をそろえるため、段階は表示する）
             for label in ("PLaMo 翻訳のモデルを読み込む", "訳す（0 単位）"):
@@ -378,25 +468,54 @@ def translate(workdir: Path, engine_factory: Callable[[], Engine], *, force: boo
             texts = {i: ast.stringify(_inlines(units[i].block)) for i in todo}
             total = sum(_chars(t) for t in texts.values())
             streams = "on_progress" in inspect.signature(engine.translate).parameters
-            step = progress.begin(f"訳す（{len(todo)} 単位、{total:,} 文字）")
+            average, steady = _load_speed(engine.name)
+            guess = total * average if average else None
+            if guess is None:
+                guess_label = "推定 不明（初めて使うエンジン）"
+            else:
+                guess_label = "推定 " + ("" if guess < 60 else "約") + _minutes(guess)
+            step = progress.begin(f"訳す（{len(todo)} 単位、{total:,} 文字、{guess_label}）")
+            started = time.monotonic()
+            slow = [0.0, 0]  # 遅くなってから訳し始めた単位の、秒の合計と原文の文字数
+
+            def rest_speed(elapsed: float, done: int) -> float | None:
+                return _rest_speed(steady, slow[0], slow[1], elapsed, done)
+
             for n, i in enumerate(todo, 1):
                 u = units[i]
                 size = _chars(texts[i])
                 made = [0, 0]  # この単位で、前の区切りまでにできた訳文の文字数、いまの区切りでできた文字数
                 ratio = stats.ja_chars / stats.source_chars if stats.source_chars else JA_PER_EN
 
-                def done_label(size=size, made=made, ratio=ratio) -> str:
+                def done_chars(size=size, made=made, ratio=ratio) -> int:
                     # できた訳文の文字数から、原文の何文字目まで訳したかを見積もる（単位が終わるまでは size を超えない）
-                    est = min(int(sum(made) / ratio), max(size - 1, 0))
-                    return f"{stats.source_chars + est:>{len(f'{total:,}')},}/{total:,} 文字完了："
+                    return stats.source_chars + min(int(sum(made) / ratio), max(size - 1, 0))
 
-                def on_progress(out: str, made=made) -> None:
+                def done_label(done_chars=done_chars) -> str:
+                    return f"{done_chars():>{len(f'{total:,}')},}/{total:,} 文字完了："
+
+                def remaining(n=n, done_chars=done_chars) -> str:
+                    done = done_chars()
+                    rest = _eta(done, total, n - 1, rest_speed(time.monotonic() - started, done))
+                    return "------" if rest is None else f"{round(rest):,}秒"
+
+                # 区切りを訳し始めた時刻、最初のトークンができた時刻、トークンの数、最初のトークンまでの秒の合計
+                tick: dict[str, Any] = {"chunk": 0.0, "first": None, "tokens": 0, "wait": 0.0}
+
+                def on_progress(out: str, made=made, tick=tick) -> None:
                     made[1] = _chars(out)
+                    tick["tokens"] += 1  # トークンができるたびに呼ばれる
+                    if tick["first"] is None:
+                        tick["first"] = time.monotonic()
+                        tick["wait"] += tick["first"] - tick["chunk"]
 
                 # 訳している間、段落を0.1秒ごとに1文字ずつ書き足して出す（終わりに .... を付けて少し止まる。バーの # も同じ）
-                with step.typing(done_label, texts[i], (n - 1) / len(todo)):
+                # 残り時間も、その半分の速さ（0.2秒ごとに1文字）で書き足して出す
+                t0 = time.monotonic()
+                with step.typing(done_label, texts[i], (n - 1) / len(todo), eta=remaining):
                     parts = []
                     for chunk in _chunks(u.source):
+                        tick["chunk"], tick["first"] = time.monotonic(), None
                         parts.append(engine.translate(chunk, on_progress=on_progress) if streams
                                      else engine.translate(chunk))
                         made[0], made[1] = made[0] + _chars(parts[-1]), 0
@@ -405,13 +524,35 @@ def translate(workdir: Path, engine_factory: Callable[[], Engine], *, force: boo
                 stats.translated += 1
                 stats.source_chars += _chars(texts[i])
                 stats.ja_chars += _chars(ja)
-            step.done(f"{stats.translated} 単位、{stats.source_chars:,} 文字を訳した（訳文 {stats.ja_chars:,} 文字）")
+                took, elapsed = time.monotonic() - t0, time.monotonic() - started
+                if t0 - started >= SLOW_AFTER:
+                    slow[0] += took
+                    slow[1] += _chars(texts[i])
+                rest = _eta(stats.source_chars, total, n, rest_speed(elapsed, stats.source_chars))
+                gen = took - tick["wait"]  # 訳文を作っていた秒（最初のトークンまでを除く）
+                timing.append({
+                    "番号": n, "経過秒": round(elapsed, 1), "原文文字": _chars(texts[i]), "訳文文字": _chars(ja),
+                    "区切り": len(parts), "秒": round(took, 2), "最初のトークンまでの秒": round(tick["wait"], 2),
+                    "トークン": tick["tokens"],
+                    "トークン毎秒": round(tick["tokens"] / gen, 1) if tick["tokens"] and gen > 0 else "",
+                    "表示した残り秒": round(rest, 1) if rest is not None else "",
+                })
+            stats.seconds = time.monotonic() - started
+            _save_speed(engine.name,
+                        average=stats.seconds / stats.source_chars if stats.source_chars >= SPEED_MIN_CHARS else None,
+                        steady=slow[0] / slow[1] if slow[1] >= SPEED_MIN_CHARS else None)
+            step.done(f"{stats.translated} 単位、{stats.source_chars:,} 文字を訳した（訳文 {stats.ja_chars:,} 文字）、"
+                      f"かかった時間 {duration(stats.seconds)}" +
+                      (f"（推定 {'' if guess < 60 else '約'}{_minutes(guess)}）" if guess is not None else ""))
+            step.timed = False  # かかった時間は上で出した
             progress.finish(step)
     finally:
         if engine is not None:
             engine.close()
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         cache_path.write_text(yaml.safe_dump(cache, allow_unicode=True, sort_keys=False, width=1000), encoding="utf-8")
+        if timing:  # 途中で止まったときも、そこまでの分を残す
+            _write_timing(workdir / TIMING, timing, complete=len(timing) == len(todo))
 
     # 訳文を文書に入れる
     step = progress.begin("訳文を元に戻して書き出す（数式、引用、図の参照）")

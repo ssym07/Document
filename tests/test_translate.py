@@ -216,3 +216,88 @@ def test_streaming_engine_reports_progress(work):
 
     stats = translate(work, lambda: Streaming())
     assert seen and stats.translated and stats.ja_chars > 0
+
+
+def test_estimate_remaining_and_elapsed_time(work, capsys, translate_speed, monkeypatch):
+    from reflow.progress import Progress, Step
+    from reflow.translate import core
+
+    etas = []
+    real_typing = Step.typing
+
+    def typing(self, prefix, text, fraction=None, interval=0.1, eta=None):
+        etas.append(eta())
+        return real_typing(self, prefix, text, fraction, interval, eta)
+
+    monkeypatch.setattr(Step, "typing", typing)
+    translate_speed.write_text("fake: 0.5\n", encoding="utf-8")
+    stats = translate(work, lambda: FakeEngine(), progress=Progress(4))
+    err = capsys.readouterr().err
+    assert "推定 約" in err  # 前の実測（1文字 0.5 秒）から見積もる
+    assert "かかった時間" in err and stats.seconds > 0
+    # 始めの単位は速さがぶれるので「------」、その後は「xxx秒」
+    assert etas[:core.WARMUP_UNITS] == ["------"] * core.WARMUP_UNITS
+    assert all(re.fullmatch(r"------|[\d,]+秒", e) for e in etas)
+
+
+def test_minutes_label():
+    from reflow.translate.core import _minutes
+
+    assert _minutes(10) == "1分未満"
+    assert _minutes(61) == "2分"
+    assert _minutes(3600 + 35 * 60) == "1時間35分"
+
+
+def test_speed_is_saved_and_blended(translate_speed):
+    from reflow.translate.core import _load_speed, _save_speed
+
+    assert _load_speed("fake") == (None, None) and _load_speed("plamo-2-translate-4bit")[0] > 0
+    _save_speed("fake", average=0.2)
+    _save_speed("fake", average=0.4, steady=0.6)
+    assert _load_speed("fake") == (0.3, 0.6)
+    translate_speed.write_text("fake: 0.5\n", encoding="utf-8")  # 前の形（全体の平均だけ）も読める
+    assert _load_speed("fake") == (0.5, None)
+
+
+def test_remaining_uses_speed_after_slowdown(work, translate_speed, monkeypatch):
+    import csv
+
+    from reflow.translate import core
+
+    monkeypatch.setattr(core, "WARMUP_UNITS", 0)
+    monkeypatch.setattr(core, "WARMUP_SHARE", 0)
+    translate_speed.write_text("fake: {average: 0.5, steady: 2.0}\n", encoding="utf-8")
+    stats = translate(work, lambda: FakeEngine())
+    rows = list(csv.DictReader((work / core.TIMING).open(encoding="utf-8")))
+    done = int(rows[0]["原文文字"])
+    # 残り時間は、遅くなったあとの速さ（1文字 2 秒）で見積もる
+    assert float(rows[0]["表示した残り秒"]) == (stats.source_chars - done) * 2.0
+
+
+def test_timing_is_recorded(work):
+    import csv
+
+    from reflow.translate.core import TIMING
+
+    class Streaming(FakeEngine):
+        def translate(self, text, on_progress=None):
+            out = super().translate(text)
+            for k in range(1, len(out) + 1):
+                on_progress(out[:k])
+            return out
+
+    stats = translate(work, lambda: Streaming())
+    rows = list(csv.DictReader((work / TIMING).open(encoding="utf-8")))
+    assert len(rows) == stats.translated
+    assert all(int(r["トークン"]) > 0 for r in rows)
+    assert rows[-1]["実際の残り秒"] == "0.0"  # 最後まで訳したので、実際の残り秒が入る
+
+
+def test_rest_speed_blends_saved_and_measured():
+    from reflow.translate.core import BLEND_CHARS, _rest_speed
+
+    assert _rest_speed(0.04, 0, 0, 10, 100) == 0.04  # まだ遅くなっていなければ、保存した速さ
+    # 今回の実測（1文字 0.02 秒）を BLEND_CHARS 文字訳すと、半分ずつ混ぜる
+    assert abs(_rest_speed(0.04, 0.02 * BLEND_CHARS, BLEND_CHARS, 0, 0) - 0.03) < 1e-9
+    assert _rest_speed(None, 30, 1000, 0, 0) == 0.03  # 保存した速さがなければ、今回の実測
+    assert _rest_speed(None, 3, 100, 50, 1000) == 0.05  # 実測が少なければ、ここまでの平均

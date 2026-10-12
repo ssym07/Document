@@ -45,3 +45,13 @@ def pdfviewer(tmp_path_factory, monkeypatch):
     d = tmp_path_factory.mktemp("pdfviewer")
     monkeypatch.setenv("REFLOW_PDFVIEWER", str(d))
     return d
+
+
+@pytest.fixture(autouse=True)
+def translate_speed(tmp_path_factory, monkeypatch):
+    """訳す速さの実測（~/.cache/reflow/translate-speed.yaml）も、テストでは一時フォルダにする。"""
+    from reflow.translate import core
+
+    path = tmp_path_factory.mktemp("cache") / "translate-speed.yaml"
+    monkeypatch.setattr(core, "SPEED", path)
+    return path

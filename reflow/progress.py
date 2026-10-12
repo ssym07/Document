@@ -4,6 +4,7 @@
       ✓ 9 ページ、段落 154、図・表 13（3.0秒）
     ▶ 構造を整える（タイトル、見出し、図の位置、要確認の印）
       ページ 3/9 の領域を判定中
+    残り時間：372秒
     ------------------------------------------------------------------------
     ##################                                                  25%
     ------------------------------------------------------------------------
@@ -12,6 +13,8 @@
 割合は「終わった段階 + 実行中の段階の進み具合」÷ 段階の数。
 標準エラー出力に出す（標準出力には、最後の結果だけを出す）。
 端末でないとき（ファイルやパイプ）は、バーと途中の様子は出さない。
+翻訳中は、バーの上に残り時間（残り時間：372秒）も出す。「残り時間：」は動かさず、値だけを段落の半分の速さ
+（0.2 秒に1文字）で書き足す（頭から書き直しても、行が消えないように）。
 """
 
 from __future__ import annotations
@@ -22,6 +25,7 @@ import threading
 import time
 import unicodedata
 from contextlib import contextmanager
+from itertools import repeat
 from typing import Callable, Generator, Iterator, TextIO
 
 BAR_MAX = 80  # バーの幅の上限（文字）
@@ -45,6 +49,8 @@ def _width(text: str) -> int:
 
 DOTS = "...."
 PAUSE = 5  # 終わりに止まるコマ数（1コマ 0.1 秒で 0.5 秒）
+ETA_EVERY = 2  # 残り時間は、このコマ数（0.2 秒）ごとに1文字書き足す
+ETA_LABEL = "残り時間："  # 残り時間の行の頭（動かさない）
 
 
 def text_cycle(prefix: str, text: str, width: int) -> Iterator[str]:
@@ -63,6 +69,13 @@ def text_cycle(prefix: str, text: str, width: int) -> Iterator[str]:
         yield prefix + shown + DOTS[:d]
     for _ in range(PAUSE):
         yield prefix + shown + DOTS
+
+
+def eta_cycle(text: str) -> Iterator[str]:
+    """残り時間の表示の1回分（1コマずつ）。0 文字から1文字ずつ書き足し、最後まで来たら PAUSE コマ止まる。"""
+    for k in range(len(text) + 1):
+        yield text[:k]
+    yield from [text] * PAUSE
 
 
 def bar_cycle(target: int) -> Iterator[int]:
@@ -96,6 +109,7 @@ class Step:
         self._progress = progress
         self.detail = ""
         self.fraction = 0.0
+        self.timed = True  # 終わったときに、かかった時間を（）で付ける
 
     def done(self, detail: str) -> None:
         """この段階でできたこと（終わったときに ✓ の後ろに出す）。"""
@@ -109,10 +123,13 @@ class Step:
 
     @contextmanager
     def typing(self, prefix: str | Callable[[], str], text: str, fraction: float | None = None,
-               interval: float = 0.1) -> Generator[None, None, None]:
+               interval: float = 0.1, eta: Callable[[], str] | None = None) -> Generator[None, None, None]:
         """with の間、text を interval 秒ごとに1文字ずつ書き足して出す（text_cycle を繰り返す）。
         バーの # も同じように、0 からいまの割合の位置まで1つずつ増やす（bar_cycle を繰り返す）。
-        prefix に関数を渡すと、コマごとに呼んで頭の文字を最新にする（翻訳中の「xx/yy 文字完了」）。"""
+        prefix に関数を渡すと、コマごとに呼んで頭の文字を最新にする（翻訳中の「xx/yy 文字完了」）。
+        eta を渡すと、その文字（残り時間の値）を ETA_LABEL の後ろに ETA_EVERY コマに1文字ずつ書き足して出す。
+        1回書き終えるごとに eta を呼び直して、最新にする。残り時間の動きは with をまたいで続け（短い単位が
+        続いても、途中で頭に戻らない）、段階が終わったら消す。"""
         if fraction is not None:
             self.fraction = min(max(fraction, 0.0), 1.0)
         pr = self._progress
@@ -137,9 +154,20 @@ class Step:
             while True:
                 yield from bar_cycle(round(bar_cells(pr.fraction(), width()) * pr.fraction()))
 
+        def etas() -> Iterator[str]:
+            while True:
+                for frame in eta_cycle(pr._eta_source()):
+                    yield from [ETA_LABEL + frame] * ETA_EVERY
+
+        if eta is not None:
+            pr._eta_source = eta  # 動いている残り時間の表示は、次の with でも続けて、最新の eta を呼ぶ
+            if pr._eta_frames is None:
+                pr._eta_frames = etas()
+
         def run() -> None:
-            for line, fill in zip(lines(), fills()):
+            for line, fill, rest in zip(lines(), fills(), pr._eta_frames if eta else repeat("")):
                 pr._bar_fill = fill
+                pr._eta = rest
                 pr._live(line)
                 if stop.wait(interval):
                     return
@@ -164,6 +192,9 @@ class Progress:
         self._live_lines = 0  # 画面の下にいま出しているバーなどの行数
         self._lock = threading.RLock()  # 訳している間の表示（別スレッド）と書き込みが重ならないように
         self._note = ""
+        self._eta = ""  # 残り時間の行（翻訳中だけ）
+        self._eta_source: Callable[[], str] = lambda: ""  # 残り時間の文字を返す関数（いま訳している単位のもの）
+        self._eta_frames: Iterator[str] | None = None  # 残り時間の表示のコマ（段階の中で続ける）
         self._bar_fill: int | None = None  # 訳している間に動かす # の数（None ならいまの割合のとおり）
 
     # --- 表示 ---
@@ -188,7 +219,8 @@ class Progress:
         if not (self.enabled and self._tty):
             return
         width = min(shutil.get_terminal_size((BAR_MAX, 20)).columns, BAR_MAX)
-        lines = ([_fit(self._note, width - 1)] if self._note else []) + render_bar(self.fraction(), width, self._bar_fill)
+        lines = ([_fit(self._note, width - 1)] if self._note else []) + \
+                ([_fit(self._eta, width - 1)] if self._eta else []) + render_bar(self.fraction(), width, self._bar_fill)
         self.out.write("\n".join(lines) + "\n")
         self._live_lines = len(lines)
         self.out.flush()
@@ -226,14 +258,16 @@ class Progress:
     def finish(self, step: Step) -> None:
         took = time.monotonic() - getattr(step, "_start", time.monotonic())
         self._current = None
-        self._note = ""
-        self._print(f"  ✓ {step.detail or '完了'}（{_seconds(took)}）")
+        self._note = self._eta = ""
+        self._eta_frames = None
+        self._print(f"  ✓ {step.detail or '完了'}" + (f"（{duration(took)}）" if step.timed else ""))
         if self.n >= self.total:
             self.close()
 
     def fail(self, label: str) -> None:
         self._current = None
-        self._note = ""
+        self._note = self._eta = ""
+        self._eta_frames = None
         self._print(f"  ✗ ここで止まりました（{label}）")
         self.close()
 
@@ -254,7 +288,7 @@ class Progress:
         self.finish(step)
 
 
-def _seconds(s: float) -> str:
+def duration(s: float) -> str:
     if s < 60:
         return f"{s:.1f}秒"
     return f"{int(s // 60)}分{int(s % 60)}秒"

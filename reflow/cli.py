@@ -17,7 +17,7 @@ from .convert import ConvertError, convert
 from .launch import LaunchError, install_app, open_vscode, open_wezterm
 from .pandoc import ToolError
 from .profile import ProfileError, load
-from .progress import Progress
+from .progress import Progress, duration
 from .render import docx as render_docx
 from .render import typst as render_typst
 from .translate.engine import TranslateError
@@ -176,6 +176,7 @@ def cmd_translate(args: argparse.Namespace) -> int:
           f"手で直した訳を残した {stats.kept_edits}、訳さなかった {stats.skipped}）")
     if stats.translated:
         print(f"  今回訳した文字数：原文 {stats.source_chars:,} 文字 → 訳文 {stats.ja_chars:,} 文字")
+        print(f"  訳すのにかかった時間：{duration(stats.seconds)}（モデルの読み込みを除く）")
     if stats.new_file:
         print("  document.ja.md の段落を足したり消したりしていたので、上書きせずに別のファイルに出しました。"
               "差分を確かめて取り込んでください。")

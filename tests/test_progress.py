@@ -1,4 +1,4 @@
-from reflow.progress import DOTS, PAUSE, bar_cycle, render_bar, text_cycle
+from reflow.progress import DOTS, PAUSE, bar_cycle, eta_cycle, render_bar, text_cycle
 
 
 def test_text_cycle_types_chars_then_dots_then_pauses():
@@ -22,3 +22,9 @@ def test_bar_cycle_fills_then_pauses():
 def test_render_bar_filled_override_keeps_percentage():
     bar = render_bar(0.5, 30, filled=3)[1]
     assert bar.startswith("###") and not bar.startswith("####") and bar.endswith(" 50%")
+
+
+def test_eta_cycle_types_chars_then_pauses():
+    frames = list(eta_cycle("372秒"))
+    assert frames[:5] == ["", "3", "37", "372", "372秒"]
+    assert frames[5:] == ["372秒"] * PAUSE
