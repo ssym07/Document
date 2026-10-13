@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Callable
 
@@ -266,17 +266,19 @@ def _lines(page, pno: int, pymupdf=None) -> list[Line]:
     return _merge_same_row(out)
 
 
-def _merge_same_row(lines: list[Line]) -> list[Line]:
+def _merge_same_row(lines: list[Line], max_gap: float = 0.8) -> list[Line]:
     """同じ高さに並んだ行の断片（PDFでは1行が細切れになることがある）をつなぐ。
 
-    ベースラインが近く（主な文字の 0.3 倍まで）、左右のすき間が狭い断片を、左から順につなぐ。
+    ベースラインが近く（主な文字の 0.3 倍まで）、左右のすき間が狭い（文字の max_gap 倍まで）断片を、左から順につなぐ。
+    文字の 0.8 倍を超えるすき間でつなぐのは、右の断片が1語のときだけ（両端揃えで語ごとに分かれた行。横に置いた数式はつながない）。
     """
     out: list[Line] = []
     for ln in sorted(lines, key=lambda l: l.x0):
         for prev in out:
             size = max(ln.size, prev.size, 1)
             if (not prev.is_math and not ln.is_math and abs(prev.baseline - ln.baseline) < 0.3 * size
-                    and -1 <= ln.x0 - prev.x1 < 0.8 * size):
+                    and -1 <= ln.x0 - prev.x1 < max_gap * size
+                    and (ln.x0 - prev.x1 < 0.8 * size or len(ln.text.split()) == 1)):
                 gap = " " if ln.x0 - prev.x1 > 0.25 * ln.size else ""
                 prev.spans += ([Span(gap, ln.size, False, False, False, False)] if gap else []) + ln.spans
                 prev.x1, prev.y0, prev.y1 = ln.x1, min(prev.y0, ln.y0), max(prev.y1, ln.y1)
@@ -569,8 +571,10 @@ def _paragraphs(units: list[Unit], images: list[Image], line_gap: float) -> list
     for u in lines:
         by_col.setdefault((u.page, u.column), []).append(u.line)
     local_gap: dict[tuple, float] = {}
+    plain = _plain_height([u.line for u in lines])
     for k, ls in by_col.items():
-        gaps = sorted(b.y0 - a.y1 for a, b in zip(ls, ls[1:]) if 0 < b.baseline - a.baseline < 3 * max(a.size, 1))
+        gaps = sorted(b.y0 - a.y1 for a, b in zip(ls, ls[1:])
+                      if 0 < b.baseline - a.baseline < 3 * max(a.size, 1) and plain(a) and plain(b))
         if len(gaps) >= 3:
             local_gap[k] = gaps[len(gaps) // 2]  # 領域の中の行の間（上付きで行が高くなる文書でも、領域ごとならそろう）
         rights = sorted(l.x1 for l in ls)
@@ -650,6 +654,26 @@ def _style_changed(prev: Line, ln: Line) -> bool:
         return bool(spans) and all(s.bold for s in spans)
 
     return all_bold(prev) != all_bold(ln) and len(prev.text.strip()) <= 30
+
+
+FOOTNOTE_MARK = re.compile(r"^\s*[*†‡§¶]")
+
+
+def _mark_footnotes(items: list[Para | Unit]) -> None:
+    """Layout が脚注と判定しなかった脚注を、脚注にする（段落をページの間でつなぐとき、飛ばせるように）。
+
+    「*」「†」や上付きの番号で始まり、そのページのほかのどの行よりも下にある段落を脚注とみなす。
+    """
+    paras = [it for it in items if isinstance(it, Para)]
+    for it in paras:
+        if it.kind != "para":
+            continue
+        first = next((sp for sp in it.lines[0].spans if sp.text.strip()), None)
+        if first is None or not (FOOTNOTE_MARK.match(first.text) or first.sup):
+            continue
+        others = [l.y1 for o in paras if o is not it and o.page == it.page for l in o.lines]
+        if others and it.top >= max(others) - 1:
+            it.kind = "footnote"
 
 
 def _join_breaks(items: list[Para | Unit]) -> list[Para | Unit]:
@@ -893,17 +917,30 @@ def _body_pitch(units: list[Unit]) -> tuple[float, float]:
     段落の間のほうが多い文書もあるので、最頻値ではなく小さいほうから2割の値を使う。
     """
     deltas, gaps = [], []
+    plain = _plain_height([u.line for u in units if u.kind == "line"])
     for a, b in zip(units, units[1:]):
         if a.kind == b.kind == "line" and a.page == b.page and a.column == b.column:
             d = b.y0 - a.y0
             if 0 < d < a.line.size * 3:
                 deltas.append(round(d * 2) / 2)
-                gaps.append(round((b.y0 - a.y1) * 2) / 2)
+                if plain(a.line) and plain(b.line):
+                    gaps.append(round((b.y0 - a.y1) * 2) / 2)
     if not deltas:
         return 0.0, 0.0
     deltas.sort()
     gaps.sort()
-    return deltas[len(deltas) // 5], gaps[len(gaps) // 5]
+    return deltas[len(deltas) // 5], (gaps[len(gaps) // 5] if gaps else 0.0)
+
+
+def _plain_height(lines: list[Line]) -> Callable[[Line], bool]:
+    """行の高さが、その大きさの文字のふつうの高さか（上付き・下付きで上下に伸びた行を除く）を返す関数。
+
+    上付きのある行は、上の行と枠が重なり、行の間のすき間がマイナスになる。
+    そうした行で行の間を測ると、ふつうの行送りまで段落の切れ目に見えてしまう。
+    """
+    ratios = sorted((l.y1 - l.y0) / max(l.size, 1) for l in lines if l.text.strip())
+    usual = ratios[len(ratios) // 2] if ratios else 1.2
+    return lambda l: (l.y1 - l.y0) / max(l.size, 1) <= usual * 1.15
 
 
 def _anchor_index(items: list[Para | Unit], pic: Picture_) -> int | None:
@@ -1387,6 +1424,10 @@ def read(path: Path, media_dir: Path, progress: Callable[[str, float], None] | N
                 pc = Picture_(pno, r.x0, r.y0, r.x1, r.y1, png, "png", table=True)
                 flow.append((r, [Unit("picture", pno, r.x0, r.y0, r.x1, r.y1, picture=pc, column=(pno, r.id))]))
             else:
+                if r.kind in ("text", "list-item"):
+                    # 両端揃えで語の間が広がった行は、語ごとの断片になっている。段の中だけなら、広いすき間でもつなぐ
+                    # （ページ全体でつなぐと、段と段の間までつないでしまう）
+                    r.lines = _merge_same_row([replace(l, spans=list(l.spans)) for l in r.lines], max_gap=3.0)
                 flow.append((r, [Unit("line", pno, l.x0, l.y0, l.x1, l.y1, line=l, column=(pno, r.id), region=r.kind)
                                  for l in r.lines]))
         for m in maths:
@@ -1427,6 +1468,7 @@ def read(path: Path, media_dir: Path, progress: Callable[[str, float], None] | N
     note("段落・見出し・キャプションを組み立て中", 0.9)
     pitch, line_gap = _body_pitch(units)
     items = _paragraphs(units, wrapping, line_gap)
+    _mark_footnotes(items)
     items = _join_breaks(items)
     title = next((it for it in items if isinstance(it, Para) and it.kind == "title" and it.page == 0), None)
     if title is not None:
@@ -1603,7 +1645,7 @@ def read(path: Path, media_dir: Path, progress: Callable[[str, float], None] | N
     )
     _shift_levels(blocks)
     meta = {}
-    heads = [ast.stringify(el["c"][2]) for el in ast.iter_elements(blocks) if el["t"] == "Header" and el["c"][0] == 1]
+    heads = [ast.stringify(el["c"][2]) for el in ast.iter_elements(blocks) if el["t"] == "Header"]
     if len(heads) >= 2 and sum(bool(re.match(r"^\s*\d+(?:\.\d+)*\b", h)) for h in heads) * 2 >= len(heads):
         # 見出しに元から番号が付いている。組版で番号を振ると二重になるので振らない
         meta["numbered-headings"] = {"t": "MetaBool", "c": False}
@@ -1675,22 +1717,59 @@ def _heading_score(it: Para) -> float:
     return _para_size(it) + (1.5 if upper else 0)
 
 
-def _heading_levels(heads: list[Para]) -> dict[int, int]:
-    """見出しのレベル（格の近いもの、0.5pt 以内はまとめる。最大 3）。
+MAX_HEADING_LEVEL = 2  # 見出しの階層の深さ（試験的に2段階）
+SECTION_NUMBER = re.compile(r"^\W{0,3}(\d{1,2}(?:\.\d{1,2}){0,3})\.?(?=\s|[^\d.\w]|[^\x00-\x7f])")
 
+
+def _section_depth(it: Para) -> int | None:
+    """見出しの文字の先頭にある節の番号の深さ（「2.」は 1、「2.1.」は 2）。番号がなければ None。"""
+    m = SECTION_NUMBER.match(it.lines[0].text.lstrip())
+    return m.group(1).count(".") + 1 if m else None
+
+
+def _heading_levels(heads: list[Para]) -> dict[int, int]:
+    """見出しのレベル（最大 MAX_HEADING_LEVEL）。
+
+    節の番号（「2.1.」）の付いた見出しが2つ以上あれば、番号の深さをレベルにする。番号のない見出しは、
+    同じ格（文字の大きさ）の番号付きの見出しと同じレベルにする。番号がなければ、格の近いもの（0.5pt 以内）を
+    まとめて、格の順にレベルを振る。
     いちばん上の格が1ページ目の1つだけで、ほかに見出しがあるときは、それは見出しにしない（レベル 0）。
     """
+    by_score = _score_levels(heads)
+    depth = {id(h): d for h in heads if (d := _section_depth(h)) is not None}
+    if len(depth) < 2:
+        return by_score
+    level_of_score: dict[float, int] = {}
+    for h in heads:
+        if id(h) in depth:
+            sc = round(_heading_score(h) * 2) / 2
+            level_of_score[sc] = min(level_of_score.get(sc, 9), depth[id(h)])
+    out = {}
+    for h in heads:
+        if id(h) not in by_score:
+            continue
+        if id(h) in depth:
+            level = depth[id(h)]
+        else:
+            sc = round(_heading_score(h) * 2) / 2
+            level = level_of_score.get(sc, by_score[id(h)])
+        out[id(h)] = min(level, MAX_HEADING_LEVEL)
+    return out
+
+
+def _score_levels(heads: list[Para]) -> dict[int, int]:
+    """格（文字の大きさ）の順に振ったレベル。"""
     scores = sorted({_heading_score(h) for h in heads}, reverse=True)
     top = [h for h in heads if scores and abs(_heading_score(h) - scores[0]) <= 0.5]
     if len(scores) > 1 and len(top) == 1 and top[0].page == 0:
         top[0].kind = "para"
-        return _heading_levels([h for h in heads if h is not top[0]])
+        return _score_levels([h for h in heads if h is not top[0]])
     level_of: dict[float, int] = {}
     level, prev = 0, None
     for sc in scores:
         if prev is None or prev - sc > 0.5:
             level += 1
-        level_of[sc] = min(level, 3)
+        level_of[sc] = min(level, MAX_HEADING_LEVEL)
         prev = sc
     return {id(h): level_of[_heading_score(h)] for h in heads}
 

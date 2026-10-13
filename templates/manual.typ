@@ -3,9 +3,8 @@ ${ reflow.typ() }
 
 #show: reflow-base
 #set par(first-line-indent: 0pt)
-// 大見出しごとに改ページする。最初の大見出しは、タイトルと同じページに置く（タイトルだけのページを作らない）
+// 大見出しには下線を引く。改ページはしない（短い章で、見出しと数行だけのページができるため）
 #show heading.where(level: 1, outlined: true): it => {
-  context if query(heading.where(level: 1, outlined: true).before(here())).len() > 1 { pagebreak(weak: true) }
   block(width: 100%, stroke: (bottom: 1pt), inset: (bottom: 0.4em), below: 1.2em, it)
 }
 
