@@ -300,20 +300,27 @@ def _images(pymupdf, doc, page, pno: int) -> list[Image]:
         if key in seen:
             continue
         seen.add(key)
-        data, ext = _image_data(pymupdf, doc, page, info.get("xref", 0), (x0, y0, x1, y1))
+        data, ext = _image_data(pymupdf, doc, page, info.get("xref", 0), (x0, y0, x1, y1), info.get("transform"))
         out.append(Image(pno, x0, y0, x1, y1, data, ext))
     return out
 
 
-def _image_data(pymupdf, doc, page, xref: int, bbox) -> tuple[bytes, str]:
-    """画像を元のデータのまま取り出す（透明部分があるものと、取り出せないものは PNG にする）。"""
+def _image_data(pymupdf, doc, page, xref: int, bbox, transform=None) -> tuple[bytes, str]:
+    """画像を元のデータのまま取り出す（透明部分があるものと、取り出せないものは PNG にする）。
+
+    反転や回転を付けて置かれた画像は、元のデータのままだと向きが変わるので、ページの見た目から切り出す。
+    """
+    if xref and not _upright(transform):
+        width = (doc.extract_image(xref) or {}).get("width") or 0
+        dpi = min(300, max(150, round(width / max(bbox[2] - bbox[0], 1) * 72)))
+        return page.get_pixmap(clip=pymupdf.Rect(*bbox), dpi=dpi).tobytes("png"), "png"
     if xref:
         try:
             img = doc.extract_image(xref)
             plain = bool(img) and _plain_color(doc, xref, img)
             if plain and not img.get("smask") and img.get("ext") in ("png", "jpeg", "jpg", "jpx", "gif", "webp"):
                 ext = {"jpx": "jp2"}.get(img["ext"], img["ext"])
-                if ext != "jp2":
+                if ext != "jp2" and not (ext in ("jpeg", "jpg") and _adobe_jpeg(img["image"])):
                     return img["image"], ext
             pix = pymupdf.Pixmap(doc, xref)
             if img and img.get("smask"):
@@ -325,6 +332,28 @@ def _image_data(pymupdf, doc, page, xref: int, bbox) -> tuple[bytes, str]:
             pass
     pix = page.get_pixmap(clip=pymupdf.Rect(*bbox), dpi=200)
     return pix.tobytes("png"), "png"
+
+
+def _upright(transform) -> bool:
+    """画像が反転も回転もせずに置かれているか（ページの座標で、横と縦の倍率が正で、傾きがない）。"""
+    if not transform:
+        return True
+    a, b, c, d = transform[:4]
+    return a > 0 and d > 0 and abs(b) < 1e-6 * a and abs(c) < 1e-6 * d
+
+
+def _adobe_jpeg(data: bytes) -> bool:
+    """Adobe の印（APP14）が付いた JPEG か。Typst はこれを CMYK と取り違えて PDF に書き、図が表示されなくなる。"""
+    head = data[:4096]
+    i = 2
+    while i + 4 <= len(head) and head[i] == 0xFF:
+        marker, length = head[i + 1], int.from_bytes(head[i + 2:i + 4], "big")
+        if marker == 0xEE and head[i + 4:i + 9] == b"Adobe":
+            return True
+        if marker == 0xDA:  # ここから画像のデータ
+            break
+        i += 2 + length
+    return False
 
 
 def _plain_color(doc, xref: int, img: dict) -> bool:
