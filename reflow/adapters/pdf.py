@@ -289,12 +289,28 @@ def _merge_same_row(lines: list[Line], max_gap: float = 0.8) -> list[Line]:
     return out
 
 
+def _page_box(page):
+    """ページの枠（回転前の座標）。文字や画像の座標は回転前のページで測られる（page.rect は回転後）。"""
+    import pymupdf
+    return pymupdf.Rect(0, 0, page.cropbox.width, page.cropbox.height)
+
+
+def _render(page, rect, dpi: int) -> bytes:
+    """回転前の座標で指定した範囲を、PNG にする。
+
+    get_pixmap の clip は回転後のページの座標なので、回転したページ（横置きの表など）では変換しないと、
+    違う場所を切り出してしまう。できる画像は、ページを表示したときの向きになる。
+    """
+    clip = (rect & _page_box(page)) * page.rotation_matrix
+    return page.get_pixmap(clip=clip, dpi=dpi).tobytes("png")
+
+
 def _images(pymupdf, doc, page, pno: int) -> list[Image]:
     out: list[Image] = []
     seen: set[tuple] = set()
     for info in page.get_image_info(xrefs=True):
         x0, y0, x1, y1 = info["bbox"]
-        r = page.rect
+        r = _page_box(page)
         x0, y0, x1, y1 = max(x0, r.x0), max(y0, r.y0), min(x1, r.x1), min(y1, r.y1)
         if x1 - x0 < MIN_IMAGE or y1 - y0 < MIN_IMAGE:
             continue
@@ -315,7 +331,7 @@ def _image_data(pymupdf, doc, page, xref: int, bbox, transform=None) -> tuple[by
     if xref and not _upright(transform):
         width = (doc.extract_image(xref) or {}).get("width") or 0
         dpi = min(300, max(150, round(width / max(bbox[2] - bbox[0], 1) * 72)))
-        return page.get_pixmap(clip=pymupdf.Rect(*bbox), dpi=dpi).tobytes("png"), "png"
+        return _render(page, pymupdf.Rect(*bbox), dpi), "png"
     if xref:
         try:
             img = doc.extract_image(xref)
@@ -332,8 +348,7 @@ def _image_data(pymupdf, doc, page, xref: int, bbox, transform=None) -> tuple[by
             return pix.tobytes("png"), "png"
         except Exception:  # 壊れた画像などは、ページから切り出す
             pass
-    pix = page.get_pixmap(clip=pymupdf.Rect(*bbox), dpi=200)
-    return pix.tobytes("png"), "png"
+    return _render(page, pymupdf.Rect(*bbox), 200), "png"
 
 
 def _upright(transform) -> bool:
@@ -415,7 +430,7 @@ def _math_units(pymupdf, page, lines: list[Line], pno: int, stats: PdfStats) -> 
     units = []
     for x0, y0, x1, y1 in groups:
         clip = pymupdf.Rect(x0 - 2, y0 - 2, x1 + 2, y1 + 2)
-        png = page.get_pixmap(clip=clip, dpi=300).tobytes("png")
+        png = _render(page, clip, 300)
         units.append(Unit("math", pno, x0, y0, x1, y1, image=png))
         stats.math_images += 1
     return rest, units
@@ -1024,9 +1039,9 @@ def _panels(pymupdf, page, lines: list[Line], body: float) -> list[Panel]:
     for info in page.get_image_info():
         x0, y0, x1, y1 = info["bbox"]
         im = Image(0, x0, y0, x1, y1, b"", "")
-        if (x1 - x0) * (y1 - y0) > 0.6 * page_area or not _is_background(im, lines, body, page.rect):
+        if (x1 - x0) * (y1 - y0) > 0.6 * page_area or not _is_background(im, lines, body, _page_box(page)):
             continue
-        pix = page.get_pixmap(clip=pymupdf.Rect(x0, y0, x1, y1), dpi=12)
+        pix = page.get_pixmap(clip=pymupdf.Rect(x0, y0, x1, y1) * page.rotation_matrix, dpi=12)
         n, data = pix.n, pix.samples
         count = max(len(data) // n, 1)
         avg = tuple(sum(data[i::n][:count]) / count / 255 for i in range(3)) if n >= 3 else (sum(data) / len(data) / 255,) * 3
@@ -1118,7 +1133,7 @@ def _drawing_parts(page, body_lines: list[Line]) -> list[_Part]:
             continue
         if sum(1 for l in body_lines if _center_in(l, box)) >= 2:
             continue
-        if _thin(box) and r.x1 - r.x0 > 0.5 * page.rect.width:
+        if _thin(box) and r.x1 - r.x0 > 0.5 * _page_box(page).width:
             continue  # 柱や本文の区切り線
         out.append(_Part(box))
     return out
@@ -1176,7 +1191,7 @@ def _pictures(pymupdf, doc, page, pno: int, regions: list[Region], lines: list[L
     3. 大きさの近い画像が、端をそろえて並んでいたらまとめる
     どの方法でも、まとめた範囲に本文の行が入るときはまとめない。
     """
-    raw = [im for im in _images(pymupdf, doc, page, pno) if not _is_background(im, lines, body, page.rect)]
+    raw = [im for im in _images(pymupdf, doc, page, pno) if not _is_background(im, lines, body, _page_box(page))]
     labels = lines + _rotated_lines(page, pno)  # 縦書きの軸の名前も、図のラベルとして含める
     body_lines = [l for l in lines if _is_body_line(l, body)]
 
@@ -1226,8 +1241,7 @@ def _pictures(pymupdf, doc, page, pno: int, regions: list[Region], lines: list[L
             if (im.x1 - im.x0) * (im.y1 - im.y0) >= 0.85 * (box[2] - box[0]) * (box[3] - box[1]):
                 pics.append(Picture_(pno, im.x0, im.y0, im.x1, im.y1, im.data, im.ext))  # 元のデータのまま
                 continue
-        clip = pymupdf.Rect(box[0] - 2, box[1] - 2, box[2] + 2, box[3] + 2) & page.rect
-        png = page.get_pixmap(clip=clip, dpi=200).tobytes("png")
+        png = _render(page, pymupdf.Rect(box[0] - 2, box[1] - 2, box[2] + 2, box[3] + 2), 200)
         pics.append(Picture_(pno, *box, png, "png", vector=not part.images))
     # 図の上に重なっている文字（図の中のラベル）は本文に入れない。
     # 行全体が図の枠の内側にあるものだけ（枠からはみ出す行は、図の上下に接した本文）
@@ -1289,6 +1303,26 @@ def _exclude_text_regions(r: Region, regions: list[Region], lines: list[Line] | 
                 continue
             r.x0, r.y0, r.x1, r.y1 = max(cuts, key=lambda c: (c[2] - c[0]) * (c[3] - c[1]))
             changed = True
+
+
+def _landscape_picture(pymupdf, page, pno: int, lines: list[Line], body: float) -> Picture_ | None:
+    """横置きにしたページ（回転の指定があり、文字の大半が回転して書かれている）の中身を、1枚の画像にする。
+
+    範囲は、回転した文字（ページの余白の小さな注記は除く）と、線や塗りで描いたもの（表の罫線）を合わせたもの。
+    画像は、ページを表示したときの向き（横書き）になる。「Table」で始まる行があれば表とみなす。
+    """
+    if page.rotation % 180 == 0:
+        return None
+    rotated = [l for l in _rotated_lines(page, pno) if l.size >= 0.5 * body]
+    if sum(len(l.text) for l in rotated) <= sum(len(l.text) for l in lines):
+        return None
+    boxes = [[l.x0, l.y0, l.x1, l.y1] for l in rotated] + [list(d["rect"]) for d in page.get_drawings()]
+    box = boxes[0]
+    for b in boxes[1:]:
+        box = _union(box, b)
+    png = _render(page, pymupdf.Rect(box[0] - 2, box[1] - 2, box[2] + 2, box[3] + 2), 200)
+    table = any(re.match(r"\s*table\b", l.text, re.I) for l in rotated)
+    return Picture_(pno, *box, png, "png", table=table)
 
 
 def _rotated_lines(page, pno: int) -> list[Line]:
@@ -1372,7 +1406,7 @@ def read(path: Path, media_dir: Path, progress: Callable[[str, float], None] | N
     for pno, page in enumerate(doc):
         note(f"文字を読み取り中（ページ {pno + 1}）", 0.3 * pno / doc.page_count)
         pages.append(_lines(page, pno, pymupdf))
-        heights.append(page.rect.height)
+        heights.append(_page_box(page).height)
     pages = _remove_running(pages, heights, stats)  # Layout が見落とす柱（「Page 3 of 9」など）も除く
 
     chars: Counter = Counter()
@@ -1390,11 +1424,17 @@ def read(path: Path, media_dir: Path, progress: Callable[[str, float], None] | N
         lines = pages[pno]
         panels = _panels(pymupdf, page, lines, body_all)
         for pn in panels:
-            pn.page, pn.page_height = pno, page.rect.height
+            pn.page, pn.page_height = pno, _page_box(page).height
             pn.id = len(panel_info) + 1
             panel_info[pn.id] = pn
-        regions = _layout(page, pno) if has_layout else []
-        pics, lines = _pictures(pymupdf, doc, page, pno, regions, lines, stats, body_all)
+        landscape = _landscape_picture(pymupdf, page, pno, lines, body_all)
+        if landscape is not None:
+            # 横置きのページ（大きな表など）。Layout は領域を返さないので、ページの中身を丸ごと1枚の画像にする
+            stats.tables += landscape.table
+            regions, pics, lines = [], [landscape], []
+        else:
+            regions = _layout(page, pno) if has_layout else []
+            pics, lines = _pictures(pymupdf, doc, page, pno, regions, lines, stats, body_all)
         if not lines and not pics:
             stats.textless_pages.append(pno + 1)
             continue
@@ -1413,13 +1453,12 @@ def read(path: Path, media_dir: Path, progress: Callable[[str, float], None] | N
             r.id = next_id
             if r.kind == "formula":
                 rect = pymupdf.Rect(r.x0 - 2, r.y0 - 2, r.x1 + 2, r.y1 + 2)
-                png = page.get_pixmap(clip=rect, dpi=300).tobytes("png")
+                png = _render(page, rect, 300)
                 stats.math_images += 1
                 flow.append((r, [Unit("math", pno, r.x0, r.y0, r.x1, r.y1, image=png, column=(pno, r.id))]))
             elif r.kind == "table":
                 # 表は組み立て直さず、元の見た目のまま画像として埋め込む（図や写真と同じ扱い）
-                rect = pymupdf.Rect(r.x0 - 2, r.y0 - 2, r.x1 + 2, r.y1 + 2) & page.rect
-                png = page.get_pixmap(clip=rect, dpi=200).tobytes("png")
+                png = _render(page, pymupdf.Rect(r.x0 - 2, r.y0 - 2, r.x1 + 2, r.y1 + 2), 200)
                 stats.tables += 1
                 pc = Picture_(pno, r.x0, r.y0, r.x1, r.y1, png, "png", table=True)
                 flow.append((r, [Unit("picture", pno, r.x0, r.y0, r.x1, r.y1, picture=pc, column=(pno, r.id))]))
