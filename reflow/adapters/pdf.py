@@ -157,6 +157,10 @@ class PdfStats:
     tables: int = 0
     textless_pages: list[int] = field(default_factory=list)  # 文字のないページ（スキャンなど）
     broken_glyphs: int = 0  # 文字に戻せなかった字形のある段落
+    keywords: list[str] = field(default_factory=list)  # 1ページ目の Keywords 欄
+    sources: list[dict] = field(default_factory=list)  # 本文のブロックごとの元の位置（sources.json の元）
+    page_widths: list[float] = field(default_factory=list)  # ページの幅（回転前）。段の左右を決めるのに使う
+    bibliography: dict = field(default_factory=dict)  # 書誌情報（推定。meta.yaml の bibliography）
 
 
 # --- PyMuPDF からの読み取り ---------------------------------------------------------
@@ -271,17 +275,27 @@ def _merge_same_row(lines: list[Line], max_gap: float = 0.8) -> list[Line]:
 
     ベースラインが近く（主な文字の 0.3 倍まで）、左右のすき間が狭い（文字の max_gap 倍まで）断片を、左から順につなぐ。
     文字の 0.8 倍を超えるすき間でつなぐのは、右の断片が1語のときだけ（両端揃えで語ごとに分かれた行。横に置いた数式はつながない）。
+
+    上付き・下付きの付いた短い断片（「•−) and」など）は、基線がずれていても、行の上下の範囲に収まっていればつなぐ。
+    上付きの分だけ、左の行と少し重なることもある（文字の半分まで）。断片の中の小さな文字は上付きにする。
     """
     out: list[Line] = []
     for ln in sorted(lines, key=lambda l: l.x0):
         for prev in out:
             size = max(ln.size, prev.size, 1)
-            if (not prev.is_math and not ln.is_math and abs(prev.baseline - ln.baseline) < 0.3 * size
-                    and -1 <= ln.x0 - prev.x1 < max_gap * size
+            same_row = abs(prev.baseline - ln.baseline) < 0.3 * size
+            tucked = (not same_row and len(ln.text.strip()) <= 12
+                      and ln.y0 >= prev.y0 - 0.5 * size and ln.y1 <= prev.y1 + 0.5 * size and abs(ln.size - prev.size) < 1)
+            if (not prev.is_math and not ln.is_math and (same_row or tucked)
+                    and -0.5 * size <= ln.x0 - prev.x1 < max_gap * size
                     and (ln.x0 - prev.x1 < 0.8 * size or len(ln.text.split()) == 1)):
+                spans = ln.spans
+                if tucked:
+                    spans = [replace(sp, sup=True, sub=False) if sp.size < 0.8 * prev.size and sp.text.strip() else sp
+                             for sp in spans]
                 gap = " " if ln.x0 - prev.x1 > 0.25 * ln.size else ""
-                prev.spans += ([Span(gap, ln.size, False, False, False, False)] if gap else []) + ln.spans
-                prev.x1, prev.y0, prev.y1 = ln.x1, min(prev.y0, ln.y0), max(prev.y1, ln.y1)
+                prev.spans += ([Span(gap, ln.size, False, False, False, False)] if gap else []) + spans
+                prev.x1, prev.y0, prev.y1 = max(prev.x1, ln.x1), min(prev.y0, ln.y0), max(prev.y1, ln.y1)
                 break
         else:
             out.append(ln)
@@ -500,11 +514,32 @@ def _assign(regions: list[Region], lines: list[Line], pno: int) -> tuple[list[Re
     return out, dropped
 
 
+def _split_columns(regions: list[Region], mid: float) -> list[Region]:
+    """段の境目（ページの中央）をまたぐ本文の領域のうち、中の行がどれも左右どちらかの段に収まるものを、段ごとに分ける。
+
+    Layout が、左段の短い行（反応式など）と、同じ高さにある右段の段落を、1つの領域にまとめることがある。
+    そのままでは、右段の先頭が左段の途中に読まれる。
+    """
+    out = []
+    for r in regions:
+        if r.kind in ("text", "list-item") and len(r.lines) >= 2 and r.x0 < mid - 10 and r.x1 > mid + 10:
+            left = [l for l in r.lines if l.x1 <= mid + 5]
+            right = [l for l in r.lines if l.x0 >= mid - 5]
+            if left and right and len(left) + len(right) == len(r.lines):
+                for part in (left, right):
+                    out.append(Region(r.page, min(l.x0 for l in part), min(l.y0 for l in part),
+                                      max(l.x1 for l in part), max(l.y1 for l in part), r.kind, r.id, part))
+                continue
+        out.append(r)
+    return out
+
+
 def _order(regions: list[Region]) -> list[Region]:
     """領域の読み順。上下に重なるものは上から、左右に分かれるものは左から
     （間に両方にまたがる領域があるときは、その領域の上下で分ける）。"""
     n = len(regions)
     before = [set() for _ in range(n)]  # before[j]: j より前に読む領域
+    mid = (min(r.x0 for r in regions) + max(r.x1 for r in regions)) / 2 if regions else 0
     for i, a in enumerate(regions):
         for j, b in enumerate(regions):
             if i == j:
@@ -514,6 +549,10 @@ def _order(regions: list[Region]) -> list[Region]:
                     before[j].add(i)
             elif a.x1 <= b.x0 + 2:
                 upper, lower = (a, b) if a.y0 <= b.y0 else (b, a)
+                if upper.y1 <= lower.y0 + 2 and upper.x0 < mid - 10 and upper.x1 > mid + 10:
+                    # 上の領域がページの中央（段の境目）をまたいでいる：段をまたぐ区画なので、上から読む
+                    before[j if upper is a else i].add(i if upper is a else j)
+                    continue
                 between = any(
                     c is not a and c is not b and c.x_overlap(a) and c.x_overlap(b)
                     and c.y0 >= upper.y1 - 4 and c.y1 <= lower.y0 + 4
@@ -705,10 +744,12 @@ def _join_breaks(items: list[Para | Unit]) -> list[Para | Unit]:
                 k -= 1
             prev = out[k] if k >= 0 else None
             if (isinstance(prev, Para) and prev.kind == "para" and prev.panel == it.panel
+                    and not FRONT_LABEL.match(_squash(it.lines[0].text))
                     and (it.page, it.column) != (prev.page, prev.column)
                     and abs(it.lines[0].size - prev.lines[-1].size) < 1):
                 last, first = prev.lines[-1], it.lines[0]
-                right = max(prev.right, it.right)  # 1行だけの領域では、その行の右端が段の右端にならない
+                # 前の段落の段の右端。1行だけの領域では、その行の右端が段の右端にならないので、段の幅は広いほうで見積もる
+                right = prev.left + max(prev.right - prev.left, it.right - it.left)
                 ended = last.text.rstrip().endswith(SENTENCE_END) or last.x1 + _first_word_width(first) < right - 0.5 * last.size
                 if not ended and abs(first.x0 - it.left) < 0.5 * first.size:
                     prev.lines += it.lines
@@ -807,8 +848,11 @@ def _inlines(lines: list[Line], skip: int = 0) -> list[Element]:
             nxt = next((s.text for s in spans if s.text.strip()), "").lstrip()
             if text == SOFT_HYPHEN:
                 tokens.pop()  # 行末のソフトハイフン：単語をそのままつなぐ
-            elif re.search(r"[A-Za-z]-$", text) and nxt[:1].islower():
-                tokens[-1] = (text[:-1], b, it, sup)  # 行末のハイフンで分けた単語をつなぐ
+            elif re.search(r"[A-Z0-9]-\s*$|[a-z]-\s+$", text) and nxt[:1].islower():
+                # 語の一部のハイフン（「SqrR-mediated」、後ろに空白のある「heme- bound」）は、残したまま空白なしでつなぐ
+                tokens[-1] = (text.rstrip(), b, it, sup)
+            elif re.search(r"[a-z]-$", text) and nxt[:1].islower():
+                tokens[-1] = (text[:-1], b, it, sup)  # 組版で単語を分けたハイフン（「cir-」「cular」）は消してつなぐ
             elif not (CJK.search(text[-1:] or "") or CJK.search(nxt[:1])) and not text.endswith(" "):
                 tokens.append((" ", False, False, ""))
         for s in spans:
@@ -1305,6 +1349,90 @@ def _exclude_text_regions(r: Region, regions: list[Region], lines: list[Line] | 
             changed = True
 
 
+# 1ページ目の要旨の欄の見出し語（「A B S T R A C T」のように字間を空けたものは、空白を除いて比べる）
+FRONT_LABEL = re.compile(r"^(?:abstract|summary|articleinfo|articleinformation|keywords?|要旨|概要|キーワード)[:：.]?$", re.I)
+ABSTRACT_LABEL = re.compile(r"^(?:abstract|summary|要旨|概要)[:：.]?$", re.I)
+ABSTRACT_INLINE = re.compile(r"^\s*(?:abstract|summary|要旨|概要)\s*[:：.—–-]\s*(?=\S)", re.I)
+KEYWORDS_INLINE = re.compile(r"^\s*(?:key\s*words?|キーワード)\s*[:：.—–-]?\s*", re.I)
+
+
+def _squash(text: str) -> str:
+    return re.sub(r"\s+", "", text)
+
+
+def _unwrap_text_tables(regions: list[Region], lines: list[Line]) -> list[Region]:
+    """Layout が表と判定した領域のうち、表でないものを外す（中の行は本文として読む）。
+
+    - 要旨の欄（ARTICLE INFO、ABSTRACT、Keywords の見出し語を含む）。罫線で上下を区切った2列の欄が、表に見える
+    - 長い文章の行がほとんどを占めるもの（セルの中身が、何行にもわたる文章）
+    """
+    out = []
+    for r in regions:
+        if r.kind == "table":
+            inside = [l for l in lines if _center_in(l, [r.x0 - 2, r.y0 - 2, r.x1 + 2, r.y1 + 2])]
+            labels = [l for l in inside if FRONT_LABEL.match(_squash(l.text))]
+            long = sum(len(l.text) for l in inside if len(l.text.strip()) >= 60)
+            if labels:
+                # 見出し語の左端で、段に分ける（ARTICLE INFO の段と ABSTRACT の段）
+                edges = sorted({round(l.x0) for l in labels if l.x0 > r.x0 + 20})
+                xs = [r.x0] + [e - 1 for e in edges] + [r.x1]
+                out += [Region(r.page, a, r.y0, b, r.y1, "text") for a, b in zip(xs, xs[1:])]
+                continue
+            if long >= 180 and long >= 0.6 * sum(len(l.text) for l in inside):
+                out.append(Region(r.page, r.x0, r.y0, r.x1, r.y1, "text"))
+                continue
+        out.append(r)
+    return out
+
+
+def _front_matter(items: list[Para | Unit], stats: PdfStats) -> list[Para | Unit]:
+    """最初の2ページの要旨（Abstract）と Keywords の欄を見分ける。
+
+    - 「ABSTRACT」だけの段落の後に続く、同じ段の段落を要旨（kind "abstract"）にする。見出し語の段落は除く
+    - 「Abstract:」で始まる段落も要旨にする（見出し語は組み立てるときに除く）
+    - 「Keywords」の後の語は stats.keywords に入れ、本文からは除く（1行に1語の欄も、「;」区切りの1行も）
+    - 「ARTICLE INFO」の見出し語は除く
+    """
+    out: list[Para | Unit] = []
+    mode, column = "", None
+    for it in items:
+        if not isinstance(it, Para) or it.page > 1:
+            mode = ""
+            out.append(it)
+            continue
+        text = "".join(l.text for l in it.lines)
+        flat = _squash(text)
+        if FRONT_LABEL.match(flat):
+            mode = "abstract" if ABSTRACT_LABEL.match(flat) else ("keywords" if flat.lower().startswith("key") else "")
+            column = None
+            continue  # 見出し語だけの段落
+        if KEYWORDS_INLINE.match(text) and flat.lower().startswith(("keyword", "キーワード")):
+            rest = KEYWORDS_INLINE.sub("", text, count=1)
+            stats.keywords += [w.strip(" .") for w in re.split(r"[;；,，·•]", rest) if w.strip(" .")]
+            mode = "keywords"
+            column = it.column
+            continue
+        if mode == "keywords" and (column is None or it.column == column) and it.kind != "heading" \
+                and max(len(l.text) for l in it.lines) < 80:
+            # 1行に1語の欄（行ごと）と、「;」で区切った欄
+            stats.keywords += [w.strip(" .") for l in it.lines for w in re.split(r"[;；·•]", l.text) if w.strip(" .")]
+            column = it.column
+            continue
+        if mode == "abstract" and (column is None or it.column == column) and it.kind in ("para", "heading"):
+            it.kind = "abstract"
+            column = it.column
+            out.append(it)
+            continue
+        if ABSTRACT_INLINE.match(text) and it.kind == "para":
+            it.kind = "abstract"
+            mode, column = "abstract", it.column
+            out.append(it)
+            continue
+        mode = ""
+        out.append(it)
+    return out
+
+
 def _landscape_picture(pymupdf, page, pno: int, lines: list[Line], body: float) -> Picture_ | None:
     """横置きにしたページ（回転の指定があり、文字の大半が回転して書かれている）の中身を、1枚の画像にする。
 
@@ -1407,6 +1535,8 @@ def read(path: Path, media_dir: Path, progress: Callable[[str, float], None] | N
         note(f"文字を読み取り中（ページ {pno + 1}）", 0.3 * pno / doc.page_count)
         pages.append(_lines(page, pno, pymupdf))
         heights.append(_page_box(page).height)
+        stats.page_widths.append(_page_box(page).width)
+    stats.bibliography = _bibliography(pages[:2])  # 柱（誌名、巻、年）を取り除く前に読む
     pages = _remove_running(pages, heights, stats)  # Layout が見落とす柱（「Page 3 of 9」など）も除く
 
     chars: Counter = Counter()
@@ -1433,7 +1563,7 @@ def read(path: Path, media_dir: Path, progress: Callable[[str, float], None] | N
             stats.tables += landscape.table
             regions, pics, lines = [], [landscape], []
         else:
-            regions = _layout(page, pno) if has_layout else []
+            regions = _unwrap_text_tables(_layout(page, pno) if has_layout else [], lines)
             pics, lines = _pictures(pymupdf, doc, page, pno, regions, lines, stats, body_all)
         if not lines and not pics:
             stats.textless_pages.append(pno + 1)
@@ -1446,6 +1576,7 @@ def read(path: Path, media_dir: Path, progress: Callable[[str, float], None] | N
         lines, maths = _math_units(pymupdf, page, lines, pno, stats)
         regions = [r for r in regions if r.kind != "picture"]
         regions, dropped = _assign(regions, lines, pno)
+        regions = _split_columns(regions, _page_box(page).width / 2)
         stats.headers_removed += dropped
         flow: list[tuple[Region, list[Unit]]] = []
         for r in regions:
@@ -1519,6 +1650,12 @@ def read(path: Path, media_dir: Path, progress: Callable[[str, float], None] | N
             if isinstance(it, Para) and it.kind == "heading" and it.page == 0 and it.lines[-1].y1 <= title.top + 2:
                 it.kind = "para"
     _captions(items, wrapping)
+    items = _front_matter(items, stats)
+    items = _split_references(items)
+    items = _keep_sequences(items)
+    bib_title, authors = _authors(items, title)
+    if bib_title:
+        stats.bibliography = {"title": bib_title, "authors": authors, **stats.bibliography}
 
     # 回り込みの図を、付いていた段落の後ろに入れる
     placed: dict[int, list[Picture_]] = {}
@@ -1548,11 +1685,25 @@ def read(path: Path, media_dir: Path, progress: Callable[[str, float], None] | N
             text = "".join(l.text for l in it.lines).strip()
             if len(text) > 100 or text.endswith(SENTENCE_END[:4]) or text.endswith(("?", "？")):
                 it.kind = "para"
+            elif text.endswith((":", "：")) and abs(_para_size(it) - body_all) < 0.6:
+                it.kind = "boxtitle"  # 「Proposed Reactions:」のような、本文と同じ大きさの導入の行は、太字の段落にする
     head_levels = _heading_levels([it for it in items if isinstance(it, Para) and it.kind == "heading"])
     blocks: list[Element] = []
     paragraphs: list[Paragraph] = []
     pictures: dict[int, Picture] = {}
     n_img = 0
+    used_ids: set[str] = set()
+
+    def record(kind: str, text: str = "", lines: list[Line] | None = None, box: tuple | None = None, **extra) -> None:
+        """組み立てたブロックの、元のページと位置（sources.json の元）。"""
+        boxes: dict[int, list[float]] = {}
+        for l in lines or []:
+            b = [l.x0, l.y0, l.x1, l.y1]
+            boxes[l.page] = _union(boxes[l.page], b) if l.page in boxes else b
+        if box is not None:
+            boxes[box[0]] = list(box[1:])
+        stats.sources.append({"kind": kind, "text": text, "boxes": [[pg + 1, *[round(v, 1) for v in b]]
+                                                                     for pg, b in sorted(boxes.items())], **extra})
 
     def add_picture(pc: Picture_, caption: tuple | None, anchor: Para | None = None, anchor_text: str = ""):
         nonlocal n_img
@@ -1573,15 +1724,27 @@ def read(path: Path, media_dir: Path, progress: Callable[[str, float], None] | N
         pictures[id(img)] = _picture(pc, anchor, anchor_text, units)
         if pc.table:
             img["c"][0][1].append("table")  # 表の画像（組版で「表 N」の番号を振る）
+        img["c"][0][2].append(["src-page", str(pc.page + 1)])
+        label, ident = None, ""
         if caption:
             cap, skip = caption
+            label, ident = _source_label("".join(l.text for l in cap.lines)[:skip], pc.table)
+            if ident in used_ids:
+                ident = ""
+            used_ids.add(ident)
+            if label:
+                img["c"][0][2].append(["src-label", label])
             pictures[id(img)].wrap, pictures[id(img)].side = False, "center"  # キャプションのある図は、図表番号の付く図にする
+            caption_inlines = _inlines(cap.lines, skip)
             block = {"t": "Figure", "c": [
-                ast.attr(), [None, [{"t": "Plain", "c": _inlines(cap.lines, skip)}]],
+                ast.attr(ident), [None, [{"t": "Plain", "c": caption_inlines}]],
                 [{"t": "Plain", "c": [img]}],
             ]}
+            record("table" if pc.table else "figure", ast.stringify(caption_inlines),
+                   box=(pc.page, pc.x0, pc.y0, pc.x1, pc.y1), src=str(name), label=label)
         else:
             block = {"t": "Para", "c": [img]}
+            record("table" if pc.table else "figure", box=(pc.page, pc.x0, pc.y0, pc.x1, pc.y1), src=str(name))
         if pc.vector:
             block = ast.review([block], "figure-image")
         blocks.append(block)
@@ -1608,6 +1771,7 @@ def read(path: Path, media_dir: Path, progress: Callable[[str, float], None] | N
                     cap, skip = it.caption
                     table["c"][1] = [None, [{"t": "Plain", "c": _inlines(cap.lines, skip)}]]
                 blocks.append(ast.review([table], "table-from-pdf"))
+                record("table", box=(it.page, it.x0, it.y0, it.x1, it.y1))
             elif it.kind == "picture":
                 add_picture(it.picture, it.caption)
             else:
@@ -1618,6 +1782,7 @@ def read(path: Path, media_dir: Path, progress: Callable[[str, float], None] | N
                 pct = min(100, round(100 * (it.x1 - it.x0 + 4) / max(page_width.get(it.page, 1), 1)))
                 img["c"][0][2] = [["width", f"{pct}%"]]  # 段の幅に合わせて縮むように（はみ出すと左右が切れる）
                 blocks.append(ast.review([{"t": "Para", "c": [img]}], "math-image"))
+                record("math", box=(it.page, it.x0, it.y0, it.x1, it.y1), src=str(name))
             for pc in placed.get(idx, []):
                 add_picture(pc, pc.caption)
             continue
@@ -1635,15 +1800,24 @@ def read(path: Path, media_dir: Path, progress: Callable[[str, float], None] | N
             style=None,
             numbered=it.kind != "para",
         ))
+        if it.kind == "abstract" and (m := ABSTRACT_INLINE.match(text)):
+            inlines = _inlines(it.lines, m.end())
         para: Element = {"t": "Para", "c": inlines}
+        if it.kind == "abstract":
+            para["_abstract"] = True
         if it.kind == "boxtitle":
             para = {"t": "Para", "c": [{"t": "Strong", "c": _unstrong(inlines)}]}
         if it.kind == "heading" and id(it) in head_levels:
             level = head_levels.get(id(it), 1)
-            para = ast.review([{"t": "Header", "c": [level, ast.attr(), _unstrong(inlines)]}], "heading-inferred")
+            para = ast.review([{"t": "Header", "c": [level, ast.attr(), _unemph_whole(_unstrong(inlines))]}],
+                              "heading-inferred")
         if "�" in text:
             stats.broken_glyphs += 1
             para = ast.review([para], "low-confidence")
+        kind = {"heading": "heading", "abstract": "abstract", "bullet": "list-item", "number": "list-item"}.get(it.kind, "para")
+        if it.kind == "heading" and id(it) not in head_levels:
+            kind = "para"
+        record(kind, ast.stringify(inlines), lines=it.lines)
         if it.kind in ("bullet", "number"):
             item = [{"t": "Plain", "c": inlines}]
             if open_list is not None and open_list["_kind"] == it.kind:
@@ -1665,6 +1839,7 @@ def read(path: Path, media_dir: Path, progress: Callable[[str, float], None] | N
     for b in blocks:
         b.pop("_kind", None)
     blocks = _wrap_panels(blocks, block_panel, panel_info)
+    blocks = _wrap_abstract(blocks)
 
     # Image の並び順と同じ順に、画像の位置の情報を並べる
     images_in_order = [el for el in ast.iter_elements(blocks) if el["t"] == "Image"]
@@ -1691,6 +1866,188 @@ def read(path: Path, media_dir: Path, progress: Callable[[str, float], None] | N
     if title is not None:
         meta["title"] = {"t": "MetaInlines", "c": _strip_strong(_inlines(title.lines))}
     return {"pandoc-api-version": [1, 23, 1], "meta": meta, "blocks": blocks}, info, stats
+
+
+SOURCE_LABEL = re.compile(r"^\W*(fig(?:ure)?|table|tab|scheme|chart|図|表)\s*\.?\s*([A-Z]?\d+[A-Za-z]?)", re.I)
+
+
+def _source_label(label: str, table: bool) -> tuple[str | None, str]:
+    """キャプションの先頭（「Fig. 1.」「FIGURE 19.6」「Table 1」）から、原著の図番号と、相互参照の名前を作る。
+
+    返すのは（「Fig. 1」のような原著の表記、「fig:1」のような名前）。読み取れなければ（None, ""）。
+    """
+    m = SOURCE_LABEL.match(label)
+    if not m:
+        return None, ""
+    word, number = m.group(1), m.group(2)
+    kind = "tbl" if word.lower().startswith("tab") or word == "表" else "fig"
+    text = re.sub(r"[\s.:：、。]+$", "", " ".join(label.split()))  # 改行しない空白（Typst の「Figure 1」）もそろえる
+    return text, f"{kind}:{number}"
+
+
+DOI = re.compile(r"\b(10\.\d{4,9}/[^\s\"<>]+)")
+CITATION = [
+    # Redox Biology 86 (2025) 103801
+    re.compile(r"^(?P<journal>[A-Z][\w&.,' -]+?)\s+(?P<volume>\d{1,4})\s*\((?P<year>(?:19|20)\d\d)\)\s*(?P<article>[\w–-]+)$"),
+    # J. Raman Spectrosc. 30, 815–825 (1999)
+    re.compile(r"^(?P<journal>[A-Z][\w&.' -]+?)\s+(?P<volume>\d{1,4}),\s*(?P<article>[\w]+[–-][\w]+|\w+)\s*\((?P<year>(?:19|20)\d\d)\)$"),
+    # J. Chin. Chem. Soc., Vol. 58, No. 4, 2011
+    re.compile(r"^(?P<journal>[A-Z][\w&.' -]+?),\s*Vol\.\s*(?P<volume>\d{1,4}),(?:\s*No\.\s*\d+,)?\s*(?P<year>(?:19|20)\d\d)$"),
+]
+
+
+def _bibliography(pages: list[list[Line]]) -> dict:
+    """最初のページから、DOI と、誌名・巻・年（柱やページの下の行）を推定する。柱を取り除く前の行を渡す。"""
+    out: dict = {}
+    for lines in pages:
+        for ln in lines:
+            text = ln.text.strip()
+            if "doi" not in out and (m := DOI.search(text)):
+                out["doi"] = m.group(1).rstrip(".,;)]")
+            for pat in CITATION if "journal" not in out else []:
+                if m := pat.match(text):
+                    out.update({k: v for k, v in m.groupdict().items() if v})
+                    out["volume"] = int(out["volume"])
+                    out["year"] = int(out["year"])
+                    break
+    return out
+
+
+def _authors(items: list[Para | Unit], title: Para | None) -> tuple[str | None, list[str]]:
+    """1ページ目のタイトル（いちばん大きな文字の段落）と、その次の段落の著者名。推定。"""
+    paras = [it for it in items if isinstance(it, Para) and it.page == 0 and len(it.lines[0].text.split()) >= 3]
+    head = title or (max(paras, key=_para_size) if paras else None)
+    if head is None:
+        return None, []
+    name = " ".join(" ".join(l.text.split()) for l in head.lines)
+    rest = [it for it in items if isinstance(it, Para) and it.page == 0 and it is not head and it.top >= head.top]
+    if not rest:
+        return name, []
+    nxt = min(rest, key=lambda it: it.top)
+    text = "".join(s.text for l in nxt.lines for s in l.spans if not s.sup)
+    text = re.sub(r"[*†‡§¶∗\d]+", "", text)
+    if len(text) > 300 or re.search(r"[a-z]{3,}\.\s+[A-Z]", text):
+        return name, []  # 文章（要旨など）
+    authors = [" ".join(a.split()) for a in re.split(r",|;|\band\b|&", text)]
+    authors = [a for a in authors if 2 <= len(a.split()) <= 5 and all(w[:1].isupper() for w in a.split() if w[0].isalpha())]
+    return name, authors
+
+
+REFERENCES_HEAD = re.compile(r"^\W*(?:references?(?: and notes)?|bibliography|literature cited|参考文献|引用文献)\W*$", re.I)
+REF_START = re.compile(r"\[\d{1,3}\]\s")
+REF_INLINE = re.compile(r"(?<=[.)])\s+(?=\[\d{1,3}\]\s)")  # 「…2359. [13] Koichi Hori」の、行の途中の項目の始まり
+
+
+def _split_line(ln: Line, at: int) -> tuple[Line, Line]:
+    """行を、文字の位置 at で2つに分ける（左右の位置は、文字数の割合で見積もる）。"""
+    left, right, n = [], [], 0
+    for sp in ln.spans:
+        if n + len(sp.text) <= at:
+            left.append(sp)
+        elif n >= at:
+            right.append(sp)
+        else:
+            left.append(replace(sp, text=sp.text[:at - n]))
+            right.append(replace(sp, text=sp.text[at - n:]))
+        n += len(sp.text)
+    x = ln.x0 + (ln.x1 - ln.x0) * at / max(len(ln.text), 1)
+    return replace(ln, spans=left, x1=x), replace(ln, spans=right, x0=x)
+
+
+def _split_references(items: list[Para | Unit]) -> list[Para | Unit]:
+    """参考文献の見出しの下の段落を、「[n]」で始まる項目ごとに組み直す。
+
+    ぶら下げインデントの2行目以降が別の段落になったもの（[n] で始まらない段落）は、直前の項目につなぐ。
+    行の途中で次の項目が始まるもの（「…2359. [13] Koichi Hori」）は、そこで分ける。
+    [n] で始まる行が3つ未満なら、何もしない（番号の形が違う参考文献）。
+    """
+    out: list[Para | Unit] = []
+    i = 0
+    while i < len(items):
+        it = items[i]
+        out.append(it)
+        i += 1
+        if not (isinstance(it, Para) and it.kind == "heading" and REFERENCES_HEAD.match("".join(l.text for l in it.lines))):
+            continue
+        j = i
+        while j < len(items) and not (isinstance(items[j], Para) and items[j].kind == "heading"):
+            j += 1
+        section = items[i:j]
+        paras = [x for x in section if isinstance(x, Para) and x.kind in ("para", "number", "bullet")]
+        lines: list[Line] = []
+        for x in paras:
+            for ln in x.lines:
+                parts = [ln]
+                while (m := REF_INLINE.search(parts[-1].text)) and m.end() > 0:
+                    a, b = _split_line(parts[-1], m.end())
+                    parts[-1:] = [a, b]
+                lines += parts
+        if sum(1 for ln in lines if REF_START.match(ln.text.lstrip())) < 3:
+            i = j
+            out += section
+            continue
+        refs: list[Para] = []
+        owner = {id(ln): x for x in paras for ln in x.lines}
+        for ln in lines:
+            if REF_START.match(ln.text.lstrip()) or not refs:
+                base = owner.get(id(ln)) or refs[-1] if refs else paras[0]
+                refs.append(replace(base, lines=[ln], kind="para"))
+            else:
+                refs[-1].lines.append(ln)
+        out += refs + [x for x in section if x not in paras]
+        i = j
+    return out
+
+
+SEQ_NUMBER = re.compile(r"^\s*\(?(\d{1,3})\)?[.)]?\s")
+
+
+def _keep_sequences(items: list[Para | Unit]) -> list[Para | Unit]:
+    """番号の続く段落（番号付きの式やリスト）の途中に挟まった図は、続きの後ろに動かす。
+
+    ページの区切りをまたぐと、次のページの上の図が、式1〜3と式4の間に入ることがある。
+    """
+    def number(x) -> int | None:
+        if isinstance(x, Para) and x.kind in ("para", "number"):
+            m = SEQ_NUMBER.match(x.lines[0].text)
+            return int(m.group(1)) if m else None
+        return None
+
+    out = list(items)
+    i = 1
+    while i < len(out) - 1:
+        if isinstance(out[i], Unit) and out[i].kind == "picture":
+            k = i
+            while k < len(out) and isinstance(out[k], Unit) and out[k].kind == "picture":
+                k += 1  # 続けて並ぶ図
+            a = number(out[i - 1])
+            if a is not None and k < len(out) and number(out[k]) == a + 1:
+                end, n = k, a + 1
+                while end + 1 < len(out) and number(out[end + 1]) == n + 1:
+                    end, n = end + 1, n + 1
+                out[i:end + 1] = out[k:end + 1] + out[i:k]
+                i = end + 1
+                continue
+        i += 1
+    return out
+
+
+def _wrap_abstract(blocks: list[Element]) -> list[Element]:
+    """続けて並ぶ要旨の段落を、::: abstract の囲みにまとめる（見出し語から推定したので、要確認の印を付ける）。"""
+    out: list[Element] = []
+    run: list[Element] = []
+    for b in blocks + [None]:
+        if b is not None and b.pop("_abstract", False):
+            run.append(b)
+            continue
+        if run:
+            out.append(ast.review([ast.div(run, classes=["abstract"])], "abstract-inferred"))
+            run = []
+        if b is not None:
+            if b.get("t") == "Div":
+                b["c"][1] = _wrap_abstract(b["c"][1])
+            out.append(b)
+    return out
 
 
 def _wrap_panels(blocks: list[Element], owner: list[int], panels: dict[int, Panel]) -> list[Element]:
@@ -1847,6 +2204,14 @@ def _table_rows(page, r: Region) -> list[list[str]] | None:
         if len(rows) >= 2 and max(len(x) for x in rows) >= 2:
             return rows
     return None
+
+
+def _unemph_whole(inlines: list[Element]) -> list[Element]:
+    """見出しの全体が斜体なら、斜体の包みを外す（雑誌の見出しの書体。強調ではない）。"""
+    body = [x for x in inlines if x["t"] not in ("Space", "SoftBreak")]
+    if body and all(x["t"] == "Emph" for x in body):
+        return _tidy([y for x in inlines for y in (x["c"] if x["t"] == "Emph" else [x])])
+    return inlines
 
 
 def _unstrong(inlines: list[Element]) -> list[Element]:

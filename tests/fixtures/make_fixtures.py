@@ -397,6 +397,8 @@ PAPER_TYP = """
 = Abstract
 A short summary of the paper.
 
+_Keywords:_ page layout; test documents; PDF
+
 = Introduction
 {intro}
 

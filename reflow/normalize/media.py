@@ -24,6 +24,7 @@ class MediaStats:
     duplicates: int = 0  # 中身が同じでまとめた数
     unsupported: list[str] = field(default_factory=list)  # PDFに組めない形式（EMF / WMF など）
     missing: list[str] = field(default_factory=list)  # 取り出せなかった画像
+    renamed: dict[str, str] = field(default_factory=dict)  # 取り込んだときの名前 → media/ の中の名前
 
 
 def rename(doc: dict, out_dir: Path) -> MediaStats:
@@ -57,5 +58,6 @@ def rename(doc: dict, out_dir: Path) -> MediaStats:
                 stats.unsupported.append(name)
         rel = f"{out_dir.name}/{name}"
         by_src[src] = rel
+        stats.renamed[src] = rel
         el["c"][2][0] = rel
     return stats

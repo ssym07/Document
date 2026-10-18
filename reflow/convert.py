@@ -10,7 +10,7 @@ from pathlib import Path
 
 import yaml
 
-from . import __version__, ast, pandoc, report
+from . import __version__, ast, pandoc, report, sources
 from .adapters import docx, pdf, txt
 from .normalize import blocks, figures, headings, media, review, styles
 from .profile import TRACK_CHANGES, Profile
@@ -92,7 +92,7 @@ def convert(source: Path, out: Path, profile: Profile, *, track_changes: str | N
         media_dir.rmdir()
 
     # 3. 書き出し
-    with progress.step("書き出す（document.md、report.md、meta.yaml）") as step:
+    with progress.step("書き出す（document.md、report.md、meta.yaml、sources.json）") as step:
         (out / "ast.json").write_text(json.dumps(doc, ensure_ascii=False, indent=1), encoding="utf-8")
         markdown = pandoc.write_from_json(doc, pandoc.MD_WRITE, ["-s", "--wrap=none"])
         (out / "document.md").write_text(markdown, encoding="utf-8")
@@ -110,6 +110,14 @@ def convert(source: Path, out: Path, profile: Profile, *, track_changes: str | N
                 "typst": pandoc.version("typst"),
             },
         }
+        if pdf_stats is not None:
+            if pdf_stats.bibliography:
+                meta["bibliography"] = pdf_stats.bibliography  # 推定（DOI があれば、Crossref で引き直せる）
+            if pdf_stats.keywords:
+                meta["keywords"] = pdf_stats.keywords
+            src = sources.build(doc, pdf_stats.sources, pages=pdf_stats.pages, page_widths=pdf_stats.page_widths,
+                                renamed=media_stats.renamed)
+            (out / "sources.json").write_text(json.dumps(src, ensure_ascii=False, indent=1), encoding="utf-8")
         (out / "meta.yaml").write_text(yaml.safe_dump(meta, allow_unicode=True, sort_keys=False), encoding="utf-8")
 
         report.write(

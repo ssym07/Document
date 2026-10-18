@@ -1,9 +1,11 @@
+import json
 import re
 
 import pytest
+import yaml
 
 from conftest import needs_pandoc, needs_typst
-from reflow import cli
+from reflow import cli, sources
 from reflow.convert import convert
 from reflow.profile import load
 
@@ -29,9 +31,47 @@ def test_title_and_heading_levels(paper):
     assert "# INTRODUCTION\n" in text and "# METHODS\n" in text
     assert "## Sample preparation\n" in text and "## Measurements\n" in text
     assert text.index("# METHODS") < text.index("## Sample preparation") < text.index("## Measurements")
-    # 要旨や参考文献のような決まった見出しには、組版で番号を振らない
-    assert "# ABSTRACT {.unnumbered}" in text
+    # 「Abstract」の見出しの下は、見出しでなく要旨の囲みにする
+    assert "# ABSTRACT" not in text
     assert "# INTRODUCTION\n" in text
+
+
+def test_abstract_and_keywords(paper):
+    text = md(paper)
+    # 要旨は ::: abstract の囲み（見出し語から推定したので、要確認の印を付ける）
+    assert re.search(r'reason="abstract-inferred"\}\n::: abstract\nA short summary of the paper\.\n:::', text)
+    assert text.index("A short summary") < text.index("# INTRODUCTION")
+    # Keywords は本文から除いて、meta.yaml に入れる
+    assert "Keywords" not in text
+    meta = yaml.safe_load((paper / "meta.yaml").read_text(encoding="utf-8"))
+    assert meta["keywords"] == ["page layout", "test documents", "PDF"]
+    assert meta["bibliography"]["title"] == "A Test Paper on Page Layout"
+
+
+def test_figure_keeps_source_label(paper):
+    text = md(paper)
+    # 原著の図番号（「Figure 1」）と元のページを属性に残す。名前は相互参照の @fig:1 で引ける
+    assert re.search(r'\(media/fig-001\.png\)\{#fig:1 [^}]*src-page="1" src-label="Figure 1"', text)
+
+
+def test_sources_json(paper):
+    src = json.loads((paper / "sources.json").read_text(encoding="utf-8"))
+    assert src["version"] == 1 and src["pdf_pages"] == 2
+    blocks = src["blocks"]
+    doc = json.loads((paper / "ast.json").read_text(encoding="utf-8"))
+    assert len(blocks) == len(sources._units(doc["blocks"]))  # 本文のブロックの数と一致する
+    assert all(b["pages"] for b in blocks)  # どのブロックにも元のページがある
+    heads = [b for b in blocks if b["kind"] == "heading"]
+    assert [b["text_head"] for b in heads[:2]] == ["INTRODUCTION", "METHODS"]
+    fig = next(b for b in blocks if b["kind"] == "figure")
+    assert fig["media"] == "media/fig-001.png" and fig["label"] == "Figure 1"
+    assert fig["section"] == "Sample preparation"
+    # 2ページ目の段落もある（段落がページをまたぐときは、始まりと終わりのページ）
+    assert any(b["pages"][1] == 2 for b in blocks)
+    assert any(b["pages"][0] < b["pages"][1] for b in blocks)
+    # 本文のハッシュで、document.md を書き換えたあとも対応を取り直せる
+    para = next(b for b in blocks if b["kind"] == "para")
+    assert para["text_hash"].startswith("sha1:")
 
 
 def test_running_heads_and_page_numbers_are_removed(paper):

@@ -8,6 +8,7 @@ from pathlib import Path
 
 REVIEW_REASONS = {
     "heading-inferred": "見出しスタイルがなく、書式から見出しと推定した",
+    "abstract-inferred": "「Abstract」などの見出し語から、要旨と推定した",
     "table-merged-cells": "結合セルがあったため、表を単純化した",
     "lost-textbox": "テキストボックスの中身を本文に出した（位置は失われた）",
     "lost-chart": "グラフやSmartArtを取り出せなかった",
