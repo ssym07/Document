@@ -23,7 +23,8 @@ from .docx import DocxInfo, Paragraph, Picture
 BOLD_FONT = re.compile(r"bold|black|heavy|semibold|demi|w[6-9]\b|-w[6-9]|[-_ ](?:hv|bd)\b", re.I)
 ITALIC_FONT = re.compile(r"italic|oblique", re.I)
 # 数式の組版用の字体（分数などが文字の並びに戻せないもの）。記号の字体（Symbol、MathematicalPi）は本文の記号として扱う
-MATH_FONT = re.compile(r"math|stix|^cm(?:mi|sy|ex)\d*|euler", re.I)
+# STIX（STIX-Regular など）は Times 系の本文の字体なので含めない。数式用の STIXMath / STIXTwoMath は「math」で拾う
+MATH_FONT = re.compile(r"math|^cm(?:mi|sy|ex)\d*|euler", re.I)
 SYMBOL_FONT = re.compile(r"^(?:mathematicalpi|symbol)", re.I)
 
 # 独自の文字の割り当てを使う記号の字体（教科書でよく使われる Pearson の字体など）。字体名の先頭 → 対応表
@@ -97,7 +98,10 @@ class Line:
     @property
     def is_math(self) -> bool:
         spans = [s for s in self.spans if s.text.strip()]
-        return bool(spans) and all(s.math for s in spans)
+        if not spans or not all(s.math for s in spans):
+            return False
+        # 数式の字体でも、語が6つ以上並ぶ行は文章（本文に数式用の字体を使う文書もある）
+        return len(re.findall(r"[A-Za-z]{3,}", self.text)) < 6
 
 
 @dataclass
@@ -427,6 +431,9 @@ def _remove_running(pages: list[list[Line]], heights: list[float], stats: PdfSta
 # --- 数式 ----------------------------------------------------------------------
 
 
+POINTERS = "◂▸◀▶►◄◃▹"
+
+
 def _math_units(pymupdf, page, lines: list[Line], pno: int, stats: PdfStats) -> tuple[list[Line], list[Unit]]:
     """数式の字体だけの行をまとめて、画像にする（分数などは文字に戻せないため）。"""
     rest, groups = [], []
@@ -434,6 +441,8 @@ def _math_units(pymupdf, page, lines: list[Line], pno: int, stats: PdfStats) -> 
         if not ln.is_math:
             rest.append(ln)
             continue
+        if ln.text.strip() and all(ch in POINTERS or ch.isspace() for ch in ln.text):
+            continue  # キャプションを指す飾りの矢印（Springer の「◂Fig. 3」）。数式ではないので捨てる
         for g in groups:
             gx0, gy0, gx1, gy1 = g
             if ln.y0 < gy1 + ln.size * 0.8 and ln.y1 > gy0 - ln.size * 0.8 and ln.x0 < gx1 + ln.size * 3 and ln.x1 > gx0 - ln.size * 3:
@@ -730,16 +739,23 @@ def _mark_footnotes(items: list[Para | Unit]) -> None:
             it.kind = "footnote"
 
 
+def _is_caption_like(cap: Para, body: Para) -> bool:
+    """「Fig. 1」「Table 1」で始まり、本文より小さい文字の段落（まだ図に結び付けていないキャプション）か。
+    本文の「Figure 3 shows …」は、本文と同じ大きさなので含めない。"""
+    return bool(CAPTION_START.match(cap.lines[0].text)) and cap.lines[0].size < body.lines[0].size - 0.5
+
+
 def _join_breaks(items: list[Para | Unit]) -> list[Para | Unit]:
     """段の終わりやページの終わりで切れた段落を、次の段の最初の段落とつなぐ。
 
-    間に挟まった脚注、図、囲み（の中身）は飛ばす（つないだ段落の後ろに残る）。
+    間に挟まった脚注、図、キャプション、囲み（の中身）は飛ばす（つないだ段落の後ろに残る）。
     """
     out: list[Para | Unit] = []
     for it in items:
         if isinstance(it, Para) and it.kind == "para":
             k = len(out) - 1
-            while k >= 0 and ((isinstance(out[k], Para) and (out[k].kind == "footnote" or out[k].panel != it.panel))
+            while k >= 0 and ((isinstance(out[k], Para) and (out[k].kind in ("footnote", "caption") or out[k].panel != it.panel
+                                                              or _is_caption_like(out[k], it)))
                               or (isinstance(out[k], Unit) and (out[k].kind == "picture" or out[k].panel != it.panel))):
                 k -= 1
             prev = out[k] if k >= 0 else None
@@ -751,7 +767,10 @@ def _join_breaks(items: list[Para | Unit]) -> list[Para | Unit]:
                 # 前の段落の段の右端。1行だけの領域では、その行の右端が段の右端にならないので、段の幅は広いほうで見積もる
                 right = prev.left + max(prev.right - prev.left, it.right - it.left)
                 ended = last.text.rstrip().endswith(SENTENCE_END) or last.x1 + _first_word_width(first) < right - 0.5 * last.size
-                if not ended and abs(first.x0 - it.left) < 0.5 * first.size:
+                # 番号の続く段落（式 3 → 式 4）は、文末の記号がなくても別の段落
+                numbered = (m1 := SEQ_NUMBER.match(prev.lines[0].text)) and (m2 := SEQ_NUMBER.match(first.text)) \
+                    and int(m2.group(1)) == int(m1.group(1)) + 1
+                if not ended and not numbered and abs(first.x0 - it.left) < 0.5 * first.size:
                     prev.lines += it.lines
                     continue
         out.append(it)
@@ -826,6 +845,14 @@ def _captions(items: list[Para | Unit], extra: list | None = None) -> None:
             d = first.y0 - t.y1 if first.y0 >= t.y1 - 4 else t.y0 - last.y1  # 下に付く／上に付く
             if -4 <= d < best_d:
                 best, best_d = t, d
+        if best is None and cap in labelled and not any(t.page == cap.page and getattr(t, "caption", None) is None
+                                                         for t in targets if isinstance(t, Unit)):
+            # 見開きの誌面で、図だけのページの次のページにキャプションを置いたもの（Springer の「◂Fig. 3」）。
+            # そのページにキャプションのない図がなければ、前のページのキャプションのない図に付ける
+            prev = [t for t in targets if isinstance(t, Unit) and t.page == cap.page - 1
+                    and getattr(t, "caption", None) is None
+                    and (t.kind == "table") == bool(TABLE_CAPTION.match(first.text))]
+            best = prev[-1] if prev else None
         if best is None:
             continue
         m = CAPTION.match(first.text) or TABLE_CAPTION.match(first.text)
@@ -1408,14 +1435,15 @@ def _front_matter(items: list[Para | Unit], stats: PdfStats) -> list[Para | Unit
             continue  # 見出し語だけの段落
         if KEYWORDS_INLINE.match(text) and flat.lower().startswith(("keyword", "キーワード")):
             rest = KEYWORDS_INLINE.sub("", text, count=1)
-            stats.keywords += [w.strip(" .") for w in re.split(r"[;；,，·•]", rest) if w.strip(" .")]
+            stats.keywords += [w.strip().strip(".").strip() for w in re.split(r"[;；,，·•]", rest) if w.strip(" .\u00a0")]
             mode = "keywords"
             column = it.column
             continue
         if mode == "keywords" and (column is None or it.column == column) and it.kind != "heading" \
                 and max(len(l.text) for l in it.lines) < 80:
             # 1行に1語の欄（行ごと）と、「;」で区切った欄
-            stats.keywords += [w.strip(" .") for l in it.lines for w in re.split(r"[;；·•]", l.text) if w.strip(" .")]
+            stats.keywords += [w.strip().strip(".").strip() for l in it.lines for w in re.split(r"[;；·•]", l.text)
+                               if w.strip(" .\u00a0")]
             column = it.column
             continue
         if mode == "abstract" and (column is None or it.column == column) and it.kind in ("para", "heading"):
@@ -1891,6 +1919,8 @@ CITATION = [
     re.compile(r"^(?P<journal>[A-Z][\w&.,' -]+?)\s+(?P<volume>\d{1,4})\s*\((?P<year>(?:19|20)\d\d)\)\s*(?P<article>[\w–-]+)$"),
     # J. Raman Spectrosc. 30, 815–825 (1999)
     re.compile(r"^(?P<journal>[A-Z][\w&.' -]+?)\s+(?P<volume>\d{1,4}),\s*(?P<article>[\w]+[–-][\w]+|\w+)\s*\((?P<year>(?:19|20)\d\d)\)$"),
+    # Analytical and Bioanalytical Chemistry (2022) 414:4667–4675
+    re.compile(r"^(?P<journal>[A-Z][\w&.,' -]+?)\s+\((?P<year>(?:19|20)\d\d)\)\s*(?P<volume>\d{1,4}):(?P<article>[\w]+(?:[–-][\w]+)?)$"),
     # J. Chin. Chem. Soc., Vol. 58, No. 4, 2011
     re.compile(r"^(?P<journal>[A-Z][\w&.' -]+?),\s*Vol\.\s*(?P<volume>\d{1,4}),(?:\s*No\.\s*\d+,)?\s*(?P<year>(?:19|20)\d\d)$"),
 ]
@@ -1928,7 +1958,7 @@ def _authors(items: list[Para | Unit], title: Para | None) -> tuple[str | None, 
     text = re.sub(r"[*†‡§¶∗\d]+", "", text)
     if len(text) > 300 or re.search(r"[a-z]{3,}\.\s+[A-Z]", text):
         return name, []  # 文章（要旨など）
-    authors = [" ".join(a.split()) for a in re.split(r",|;|\band\b|&", text)]
+    authors = [" ".join(a.split()) for a in re.split(r",|;|·|•|\band\b|&", text)]
     authors = [a for a in authors if 2 <= len(a.split()) <= 5 and all(w[:1].isupper() for w in a.split() if w[0].isalpha())]
     return name, authors
 
