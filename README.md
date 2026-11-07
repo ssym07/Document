@@ -125,6 +125,19 @@ Reflow — biwako（要確認 22 か所・訳文なし）
   q          終わる
 ```
 
+**論文の要約と発表資料（papersum）**：papersum（別のシステム。`~/Code/PaperSummary`）が入っていれば、メニューに次の項目も出ます。Reflow は papersum のコードを使わず、`papersum` コマンドを呼ぶだけです（`PAPERSUM_BIN`、PATH、`~/.local/bin/papersum` の順に探す。見つからなければ項目を出さない）。
+
+```
+  estimate   見積もり（要約と発表構成の最大額。無料）          ← papersum estimate
+  sum        要約を作る（papersum run → summary/overview.md）   ← papersum run
+  sumdo      要約の PDF を組む（overview.pdf）                  ← papersum pdf --only overview
+  pre        発表構成を作る（presentation.md、slides.md）       ← papersum present（発表時間を尋ねる）
+  predo      発表資料の PDF とスライドを組む                    ← papersum pdf --only presentation,slides
+  sumall     見積もりを見てから、要約から発表資料まで全部流す   ← estimate → y/n → sum → sumdo → pre → predo
+```
+
+`open` は、要約と発表資料の PDF（`summary/`）も含めて、いちばん新しい PDF を開きます。
+
 同じファイルをもう一度開くと、取り込み直さずに、前の作業フォルダ（編集や訳文）をそのまま開きます。
 
 ### 作業フォルダ

@@ -97,7 +97,8 @@ def test_vscode_tasks(tmp_path):
     assert any(t["args"][-2:] == ["translate", "${workspaceFolder}"] for t in tasks)
 
 
-def test_menu_items(tmp_path):
+def test_menu_items(tmp_path, monkeypatch):
+    monkeypatch.setattr(menu.papersum, "command", lambda: None)  # papersum が入っていない環境
     (tmp_path / "document.md").write_text("# A\n", encoding="utf-8")
     keys = [k for k, _, _ in menu.items(tmp_path)]
     assert "catja" not in keys  # 訳文がなければ「訳文を見る」は出さない

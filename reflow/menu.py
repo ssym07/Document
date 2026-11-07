@@ -9,7 +9,7 @@ import subprocess
 from pathlib import Path
 from typing import Callable
 
-from . import report
+from . import papersum, report
 from .launch import open_vscode, reflow_command
 
 
@@ -27,6 +27,10 @@ def _status(workdir: Path) -> str:
     pdfs = sorted(p.name for p in workdir.glob("*.pdf"))
     if pdfs:
         parts.append("PDF：" + "、".join(pdfs))
+    if papersum.command():
+        s = papersum.status(workdir)
+        if s:
+            parts.append(s)
     return "・".join(parts)
 
 
@@ -41,7 +45,9 @@ def items(workdir: Path) -> list[tuple[str, str, Callable[[], object]]]:
         return lambda: subprocess.run([*_viewer(), str(workdir / file)])
 
     def open_pdf() -> object:
-        pdfs = sorted(workdir.glob("*.pdf"), key=lambda p: p.stat().st_mtime, reverse=True)
+        # 要約・発表資料の PDF（summary/）も含めて、いちばん新しいもの
+        found = [*workdir.glob("*.pdf"), *(workdir / "summary").glob("*.pdf")]
+        pdfs = sorted(found, key=lambda p: p.stat().st_mtime, reverse=True)
         if not pdfs:
             print("まだ PDF がありません。先に do（PDF を組む）を実行してください。")
             return None
@@ -54,7 +60,13 @@ def items(workdir: Path) -> list[tuple[str, str, Callable[[], object]]]:
         ("translate", "訳す（英語 → 日本語。PLaMo）", run("translate", str(workdir))),
         ("do", "PDF を組む（訳文があれば訳文から）", run("build", str(workdir))),
         ("doen", "原文から PDF を組む", run("build", str(workdir), "--original")),
-        ("open", "いちばん新しい PDF を開く", open_pdf),
+        ("open", "いちばん新しい PDF を開く（要約・発表資料の PDF も含む）", open_pdf),
+    ]
+    # papersum（要約・発表構成）が入っていれば、その項目を出す
+    cmd = papersum.command()
+    if cmd:
+        out += papersum.items(workdir, cmd)
+    out += [
         ("info", "要確認の一覧を見る", run("check", str(workdir))),
         ("vs", "VS Code で開く", lambda: open_vscode(workdir, workdir / "document.md")),
         ("r", "取り込み直す（document.md を上書きする）", lambda: _reimport(workdir)),
